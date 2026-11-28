@@ -47,10 +47,10 @@ export const BASE_KQL_SUGGESTIONS: {
 
   // Specific condition expressions
   { label: "between (400 .. 599)", detail: "HTTP status code range filter", type: "operator" },
-  { label: "!in ( 502,403,404,504 )", detail: "Exclude HTTP error codes set", type: "operator" },
-  { label: "in ( 502,403,404,504 )", detail: "Filter HTTP error codes set", type: "operator" },
-  { label: "has ('400','500')", detail: "Filter matching status terms set", type: "operator" },
-  { label: "!has ('400','500')", detail: "Exclude matching status terms set", type: "operator" },
+  { label: "!in (502, 403, 404, 504)", detail: "Exclude HTTP error codes set", type: "operator" },
+  { label: "in (502, 403, 404, 504)", detail: "Filter HTTP error codes set", type: "operator" },
+  { label: "has ('400', '500')", detail: "Filter matching status terms set", type: "operator" },
+  { label: "!has ('400', '500')", detail: "Exclude matching status terms set", type: "operator" },
 
   // Standard KQL binary operators
   { label: "between", detail: "Range check between (min .. max)", type: "operator" },

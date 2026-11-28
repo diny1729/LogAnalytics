@@ -10,10 +10,10 @@ export function findMatchingPreset(queryText: string): PresetQuery {
   for (const preset of PRESETS) {
     if (preset.id === "custom") continue;
 
-    if (preset.id === "afd-access" && /AzureDiagnostics/i.test(clean) && /FrontDoorAccessLog/i.test(clean)) {
+    if (preset.id === "afd-firewall" && /AzureDiagnostics/i.test(clean) && /FrontDoorWebApplicationFirewallLog/i.test(clean)) {
       return preset;
     }
-    if (preset.id === "afd-firewall" && /AzureDiagnostics/i.test(clean) && /FrontDoorWebApplicationFirewallLog/i.test(clean)) {
+    if (preset.id === "afd-access" && /AzureDiagnostics/i.test(clean) && /FrontDoorAccessLog/i.test(clean) && !/FrontDoorWebApplicationFirewallLog/i.test(clean)) {
       return preset;
     }
     if (preset.id === "azfw-network" && /AzureDiagnostics/i.test(clean) && /NetworkRule/i.test(clean)) {
@@ -145,7 +145,7 @@ export function validateKql(query: string): KqlSyntaxError[] {
           if (!restOfWhere) {
             errors.push({ line: lineNum, message: `'where' clause requires a condition on line ${lineNum}` });
           } else {
-            if (/\b[a-zA-Z0-9_]+\s*=(?!=)\s*[^=]/.test(rawLine)) {
+            if (/\b[a-zA-Z0-9_]+\s*=(?![=~])\s*[^=~]/.test(rawLine)) {
               errors.push({ line: lineNum, message: `Invalid assignment '=' in 'where' clause on line ${lineNum}. Use '==' for equality comparison.` });
             }
 
@@ -163,10 +163,32 @@ export function validateKql(query: string): KqlSyntaxError[] {
           }
         }
         if (firstWord === "project" && pipeContent.split(/\s+/).length === 1) {
-          errors.push({ line: lineNum, message: `'project' clause requires column names on line ${lineNum}` });
+          let hasContinuation = false;
+          for (let nextIdx = i + 1; nextIdx < rawLines.length; nextIdx++) {
+            const t = (rawLines[nextIdx] ?? "").trim();
+            if (!t || t.startsWith("//")) continue;
+            if (!t.startsWith("|") && !t.startsWith("let ")) {
+              hasContinuation = true;
+            }
+            break;
+          }
+          if (!hasContinuation) {
+            errors.push({ line: lineNum, message: `'project' clause requires column names on line ${lineNum}` });
+          }
         }
         if (firstWord === "extend" && pipeContent.split(/\s+/).length === 1) {
-          errors.push({ line: lineNum, message: `'extend' clause requires an assignment on line ${lineNum}` });
+          let hasContinuation = false;
+          for (let nextIdx = i + 1; nextIdx < rawLines.length; nextIdx++) {
+            const t = (rawLines[nextIdx] ?? "").trim();
+            if (!t || t.startsWith("//")) continue;
+            if (!t.startsWith("|") && !t.startsWith("let ")) {
+              hasContinuation = true;
+            }
+            break;
+          }
+          if (!hasContinuation) {
+            errors.push({ line: lineNum, message: `'extend' clause requires an assignment on line ${lineNum}` });
+          }
         }
       }
     }
@@ -200,6 +222,40 @@ export function validateKql(query: string): KqlSyntaxError[] {
   return errors;
 }
 
+export function findLastLetIndex(lines: string[]): number {
+  let inLet = false;
+  let lastLetIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = (lines[i] ?? "").replace(/\/\/.*$/, "").trim();
+    if (!inLet && /^\s*let\s+\w+\s*=/i.test(trimmed)) {
+      inLet = true;
+    }
+    if (inLet && trimmed.endsWith(";")) {
+      lastLetIdx = i;
+      inLet = false;
+    }
+  }
+  return lastLetIdx;
+}
+
+export function healCorruptedWafBlocksQuery(query: string): string {
+  if (!query || !query.includes("let wafBlocks")) return query;
+
+  const wafIdx = query.indexOf("let wafBlocks");
+  const accessIdx = query.indexOf("let accessLogs");
+  if (wafIdx !== -1 && accessIdx !== -1 && accessIdx > wafIdx) {
+    const between = query.slice(wafIdx, accessIdx);
+    const trimmedBetween = between.trim();
+    if (!trimmedBetween.endsWith(";") || between.includes("Country") || between.includes("| project \n")) {
+      const existingActionMatch = between.match(/\|\s*where\s+action_s\s+[^\n;]+/i);
+      const actionClause = existingActionMatch ? existingActionMatch[0].trim() : '| where action_s =~ "Block"';
+      const canonicalWaf = `let wafBlocks = AzureDiagnostics\n    | where Category =~ "FrontDoorWebApplicationFirewallLog"\n    ${actionClause}\n    | project TimeGenerated, Resource, host_s, action_s, ruleName_s, requestUri_s, Client_IP = clientIP_s, trackingReference_s, socketIP_s;\n`;
+      return query.slice(0, wafIdx) + canonicalWaf + query.slice(accessIdx);
+    }
+  }
+  return query;
+}
+
 export function updateQueryConditionOption(
   query: string,
   opt: PresetOption,
@@ -216,7 +272,7 @@ export function updateQueryConditionOption(
       : currentClause;
 
   const lines = (query || "").split("\n");
-  const fieldMatch = opt.clause ? opt.clause.match(/\|\s*where\s+([^\s=!<]+)/i) : null;
+  const fieldMatch = opt.clause ? opt.clause.match(/\|\s*where\s+([^\s=!<~>]+)/i) : null;
   const field = fieldMatch ? (fieldMatch[1] ?? "").trim() : (opt.label ? (opt.label.split(" ")[0] ?? "").trim() : "");
 
   const isMatch = (line: string) => {
@@ -224,34 +280,49 @@ export function updateQueryConditionOption(
     if (trimmed === (currentClause || "").trim() || trimmed === (previousClause || "").trim() || trimmed === (opt.clause || "").trim()) {
       return true;
     }
-    if (field && new RegExp(`^\\|\\s*where\\s+${escapeRegex(field)}(\\s|$|\\(|==|!=|>=|>|<=|<|contains|!contains|between|!between|in|!in|has|!has)`, "i").test(trimmed)) {
+    if (field && new RegExp(`^\\|?\\s*where\\s*\\(?\\s*${escapeRegex(field)}(?:\\b|\\s|$|[=!<~>\\(])`, "i").test(trimmed)) {
       return true;
     }
     return false;
   };
 
+  const lastLetIdx = findLastLetIndex(lines);
+  const preamble = lastLetIdx >= 0 ? lines.slice(0, lastLetIdx + 1) : [];
+  const mainLines = lastLetIdx >= 0 ? lines.slice(lastLetIdx + 1) : [...lines];
+
   if (!enabled) {
-    const filtered = lines.filter((l) => !isMatch(l));
-    return filtered.join("\n");
+    const filteredPreamble = preamble.filter((l) => !isMatch(l));
+    const filteredMain = mainLines.filter((l) => !isMatch(l));
+    return [...filteredPreamble, ...filteredMain].join("\n");
   }
 
-  const matchIdx = lines.findIndex((l) => isMatch(l));
+  const preambleMatchIdx = preamble.findIndex((l) => isMatch(l));
+  if (preambleMatchIdx !== -1) {
+    preamble[preambleMatchIdx] = currentClause;
+    return [...preamble, ...mainLines].join("\n");
+  }
+
+  const matchIdx = mainLines.findIndex((l) => isMatch(l));
   if (matchIdx !== -1) {
-    lines[matchIdx] = currentClause;
-    return lines.join("\n");
+    mainLines[matchIdx] = currentClause;
+    return [...preamble, ...mainLines].join("\n");
   }
 
-  const insertIdx = lines.findIndex((l) =>
-    /^\s*\|\s*(project|summarize|order\s+by|sort\s+by|take|limit|render|top)\b/i.test(l)
-  );
+  let insertIdx = -1;
+  for (let i = 0; i < mainLines.length; i++) {
+    if (/^\s*\|\s*(project|summarize|order\s+by|sort\s+by|take|limit|render|top)\b/i.test(mainLines[i])) {
+      insertIdx = i;
+      break;
+    }
+  }
 
   if (insertIdx !== -1) {
-    lines.splice(insertIdx, 0, currentClause);
+    mainLines.splice(insertIdx, 0, currentClause);
   } else {
-    lines.push(currentClause);
+    mainLines.push(currentClause);
   }
 
-  return lines.join("\n");
+  return [...preamble, ...mainLines].join("\n");
 }
 
 export function selectAllPresetOptionsInQuery(
@@ -295,29 +366,57 @@ export function updateQueryDynamicFilter(
     const trimmed = (line ?? "").trim();
     if (prevClause && trimmed === prevClause) return true;
     if (new RegExp(`^\\|\\s*where\\s+${escapeRegex(field)}\\s+in\\s*\\(`, "i").test(trimmed)) return true;
-    if (new RegExp(`^\\|\\s*where\\s+${escapeRegex(field)}\\s*==\\s*`, "i").test(trimmed)) return true;
+    if (new RegExp(`^\\|\\s*where\\s+${escapeRegex(field)}\\s*(=~?|==)\\s*`, "i").test(trimmed)) return true;
     return false;
   };
 
+  const lastLetIdx = findLastLetIndex(lines);
+  const preamble = lastLetIdx >= 0 ? lines.slice(0, lastLetIdx + 1) : [];
+  const mainLines = lastLetIdx >= 0 ? lines.slice(lastLetIdx + 1) : [...lines];
+
+  if (field === "action_s" && preamble.some((l) => l.includes("let wafBlocks"))) {
+    const wafMatchIdx = preamble.findIndex((l) => isMatch(l));
+    if (wafMatchIdx !== -1) {
+      if (nextClause) {
+        preamble[wafMatchIdx] = `    ${nextClause}`;
+      } else {
+        preamble.splice(wafMatchIdx, 1);
+      }
+      return [...preamble, ...mainLines].join("\n");
+    } else if (nextClause) {
+      const catIdx = preamble.findIndex((l) => /\|\s*where\s+Category\b/i.test(l));
+      if (catIdx !== -1) {
+        preamble.splice(catIdx + 1, 0, `    ${nextClause}`);
+        return [...preamble, ...mainLines].join("\n");
+      }
+    }
+  }
+
   if (!nextClause) {
-    return lines.filter((l) => !isMatch(l)).join("\n");
+    const filteredMain = mainLines.filter((l) => !isMatch(l));
+    return [...preamble, ...filteredMain].join("\n");
   }
 
-  const matchIdx = lines.findIndex((l) => isMatch(l));
+  const matchIdx = mainLines.findIndex((l) => isMatch(l));
   if (matchIdx !== -1) {
-    lines[matchIdx] = nextClause;
-    return lines.join("\n");
+    mainLines[matchIdx] = nextClause;
+    return [...preamble, ...mainLines].join("\n");
   }
 
-  const terminalIdx = lines.findIndex((l) =>
-    /^\s*\|\s*(project|summarize|order\s+by|sort\s+by|take|limit|render|top)\b/i.test(l)
-  );
-  if (terminalIdx !== -1) {
-    lines.splice(terminalIdx, 0, nextClause);
-  } else {
-    lines.push(nextClause);
+  let terminalIdx = -1;
+  for (let i = 0; i < mainLines.length; i++) {
+    if (/^\s*\|\s*(project|summarize|order\s+by|sort\s+by|take|limit|render|top)\b/i.test(mainLines[i])) {
+      terminalIdx = i;
+      break;
+    }
   }
-  return lines.join("\n");
+
+  if (terminalIdx !== -1) {
+    mainLines.splice(terminalIdx, 0, nextClause);
+  } else {
+    mainLines.push(nextClause);
+  }
+  return [...preamble, ...mainLines].join("\n");
 }
 
 export function updateQueryProjectColumns(
@@ -325,25 +424,66 @@ export function updateQueryProjectColumns(
   preset: PresetQuery,
   selectedCols: Set<string>
 ): string {
-  const activeProject = preset.projectColumns.filter((c) => selectedCols.has(c));
-  const newProjectLine = activeProject.length > 0 ? `| project ${activeProject.join(", ")}` : "";
+  const cleanQuery = healCorruptedWafBlocksQuery(query || "");
 
-  const lines = (query || "").split("\n");
-  const projectIdx = lines.findIndex((l) => /^\s*\|\s*project\b/i.test(l));
+  const activeProject = preset.projectColumns
+    .filter((c) => selectedCols.has(c))
+    .map((c) => preset.columnExpressions?.[c] || c);
 
-  if (projectIdx !== -1) {
-    if (newProjectLine) {
-      lines[projectIdx] = newProjectLine;
-    } else {
-      lines.splice(projectIdx, 1);
+  const newProjectLine = activeProject.length > 0
+    ? preset.multilineProject
+      ? `| project \n    ${activeProject.join(", \n    ")}`
+      : `| project ${activeProject.join(", ")}`
+    : "";
+
+  const lines = cleanQuery.split("\n");
+  const lastLetIdx = findLastLetIndex(lines);
+
+  const preamble = lastLetIdx >= 0 ? lines.slice(0, lastLetIdx + 1) : [];
+  const mainLines = lastLetIdx >= 0 ? lines.slice(lastLetIdx + 1) : [...lines];
+
+  let projectStartIdx = -1;
+  for (let i = mainLines.length - 1; i >= 0; i--) {
+    if (/^\s*\|\s*project\b/i.test(mainLines[i])) {
+      projectStartIdx = i;
+      break;
     }
-    return lines.join("\n");
+  }
+
+  if (projectStartIdx !== -1) {
+    let projectEndIdx = projectStartIdx;
+    for (let i = projectStartIdx + 1; i < mainLines.length; i++) {
+      const trimmed = mainLines[i].trim();
+      if (trimmed.startsWith("|") || trimmed.startsWith("let ") || trimmed.endsWith(";")) {
+        break;
+      }
+      projectEndIdx = i;
+    }
+
+    if (newProjectLine) {
+      mainLines.splice(projectStartIdx, projectEndIdx - projectStartIdx + 1, newProjectLine);
+    } else {
+      mainLines.splice(projectStartIdx, projectEndIdx - projectStartIdx + 1);
+    }
+    return [...preamble, ...mainLines].join("\n");
   }
 
   if (newProjectLine) {
-    lines.push(newProjectLine);
+    let renderIdx = -1;
+    for (let i = 0; i < mainLines.length; i++) {
+      if (/^\s*\|\s*render\b/i.test(mainLines[i])) {
+        renderIdx = i;
+        break;
+      }
+    }
+    if (renderIdx !== -1) {
+      mainLines.splice(renderIdx, 0, newProjectLine);
+    } else {
+      mainLines.push(newProjectLine);
+    }
   }
-  return lines.join("\n");
+
+  return [...preamble, ...mainLines].join("\n");
 }
 
 export function getPresetTable(preset: PresetQuery): string {
@@ -365,8 +505,15 @@ export function generateQuery(
   ops: Record<string, string> = {},
   vals: Record<string, string> = {}
 ): string {
-  const activeProject = (preset.projectColumns || []).filter((c) => projectCols.has(c));
-  const projectLine = activeProject.length > 0 ? `| project ${activeProject.join(", ")}` : "";
+  const activeProject = (preset.projectColumns || [])
+    .filter((c) => projectCols.has(c))
+    .map((c) => preset.columnExpressions?.[c] || c);
+
+  const projectLine = activeProject.length > 0
+    ? preset.multilineProject
+      ? `| project \n    ${activeProject.join(", \n    ")}`
+      : `| project ${activeProject.join(", ")}`
+    : "";
 
   const dynamicClauses =
     preset.dynamicFilters
@@ -394,14 +541,36 @@ export function generateQuery(
 export function updateQueryTimespan(newQuery: string, tsValue: string, start: string, end: string): string {
   const kqlClause = getTimespanKql(tsValue, start, end);
   if (!newQuery) return kqlClause;
-  const regex = /\|\s*where\s+TimeGenerated\s+(>|between)[^\n]+/i;
-  if (regex.test(newQuery)) {
-    return newQuery.replace(regex, kqlClause);
-  }
+
   const lines = newQuery.split("\n");
-  if (lines.length > 0 && (lines[0] ?? "").trim() && !(lines[0] ?? "").trim().startsWith("|")) {
-    lines.splice(1, 0, kqlClause);
-    return lines.join("\n");
+  const lastLetIdx = findLastLetIndex(lines);
+  const preamble = lastLetIdx >= 0 ? lines.slice(0, lastLetIdx + 1) : [];
+  const mainLines = lastLetIdx >= 0 ? lines.slice(lastLetIdx + 1) : [...lines];
+
+  const regex = /\|\s*where\s+TimeGenerated\s+(>|between)[^\n]+/i;
+  const matchIdx = mainLines.findIndex((l) => regex.test(l));
+  if (matchIdx !== -1) {
+    mainLines[matchIdx] = mainLines[matchIdx].replace(regex, kqlClause);
+    return [...preamble, ...mainLines].join("\n");
   }
-  return `${kqlClause}\n${newQuery}`;
+
+  let terminalIdx = -1;
+  for (let i = 0; i < mainLines.length; i++) {
+    if (/^\s*\|\s*(project|summarize|order\s+by|sort\s+by|take|limit|render|top)\b/i.test(mainLines[i])) {
+      terminalIdx = i;
+      break;
+    }
+  }
+  if (terminalIdx !== -1) {
+    mainLines.splice(terminalIdx, 0, kqlClause);
+    return [...preamble, ...mainLines].join("\n");
+  }
+
+  if (mainLines.length > 0 && mainLines[0].trim() && !mainLines[0].trim().startsWith("|")) {
+    mainLines.splice(1, 0, kqlClause);
+    return [...preamble, ...mainLines].join("\n");
+  }
+
+  mainLines.push(kqlClause);
+  return [...preamble, ...mainLines].join("\n");
 }

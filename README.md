@@ -45,16 +45,18 @@ This application is purpose-built as a **single-pane-of-glass multi-subscription
   - 🌅 **Sunset Amber**: Warm espresso backdrop with glowing golden amber accents.
   - ❄️ **Arctic Glacier**: Deep arctic fjord with polar glacier mint teal accents.
 
-### 4. ⚡ Alphabetical Log Presets Library (18 Presets)
+### 4. ⚡ Alphabetical Log Presets Library (21 Presets)
 Interactive **⚡ Log Presets** dropdown menu and **Quick Switch** chips, automatically sorted in strict alphabetical order:
+- **ADF Activity Runs** (`AzureDiagnostics` ActivityRuns telemetry including pipeline runs, SQL stored procedures, URLs, and inputs/outputs)
 - **ADF Pipeline Logs** (`AzureDiagnostics` with `FACTORIES` resource type & failure status)
 - **AFD Access Log** (`AzureDiagnostics` FrontDoorAccessLog with client IP & routing rules)
-- **AFD Firewall Log** (`AzureDiagnostics` FrontDoorWebApplicationFirewallLog WAF actions)
+- **AFD Firewall Log** (`AzureDiagnostics` FrontDoorWebApplicationFirewallLog WAF actions joined with `FrontDoorAccessLog` for Country geo-telemetry)
 - **App Gateway Log** (`AzureDiagnostics` ApplicationGatewayAccessLog with status & latency)
 - **App Service HTTP Logs** (`AppServiceHTTPLogs` IIS access telemetry & status codes)
 - **Automation Job Logs** (`AzureDiagnostics` MICROSOFT.AUTOMATION JobLogs)
 - **Azure Firewall Application Log** (`AzureDiagnostics` AZFWApplicationRule with FQDN & TLS inspection)
 - **Azure Firewall Network Log** (`AzureDiagnostics` NetworkRule with parsed AdditionalFields)
+- **Container V2 Log** (`ContainerLogV2` parsed HTTP method, path, response code, upstream, and client IP)
 - **Email Delivery Status** (`ACSEmailStatusUpdateOperational` Azure Communication Services)
 - **Key Vault Audit Log** (`AzureDiagnostics` MICROSOFT.KEYVAULT AuditEvent & UPN identities)
 - **Kube Events** (`KubeEvents` Kubernetes cluster events & namespaces)
@@ -63,6 +65,7 @@ Interactive **⚡ Log Presets** dropdown menu and **Quick Switch** chips, automa
 - **SMS Incoming Operations** (`ACSSMSIncomingOperations` delivery & phone numbers)
 - **Storage Blob Log** (`StorageBlobLogs` container operations & IP addresses)
 - **Storage Fileshare Log** (`StorageFileLogs` SMB access & minor status codes)
+- **VM Heartbeat Availability** (`Heartbeat` virtual machine availability percentage in 10-minute bins)
 - **WVD Connections** (`WVDConnections` Azure Virtual Desktop telemetry)
 - **Custom Query** (Blank starter template for direct KQL composition)
 

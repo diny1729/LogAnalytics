@@ -45,18 +45,45 @@ export const PRESETS: PresetQuery[] = [
   {
     id: "afd-firewall",
     name: "AFD Firewall Log",
-    description: "Front Door Web Application Firewall (WAF) rule actions, blocked/allowed requests, and client telemetry",
-    baseQuery: 'AzureDiagnostics\n| where Category contains "FrontDoorWebApplicationFirewallLog"',
+    description: "Front Door Web Application Firewall (WAF) rule actions joined with access logs for Country mapping",
+    baseQuery: `let wafBlocks = AzureDiagnostics
+    | where Category =~ "FrontDoorWebApplicationFirewallLog"
+    | where action_s =~ "Block"
+    | project TimeGenerated, Resource, host_s, action_s, ruleName_s, requestUri_s, Client_IP = clientIP_s, trackingReference_s, socketIP_s;
+let accessLogs = AzureDiagnostics
+    | where Category =~ "FrontDoorAccessLog"
+    | where isnotempty(trackingReference_s)
+    | extend Country = coalesce(clientCountry_s, "Unknown")
+    | summarize take_any(Country) by trackingReference_s;
+wafBlocks
+| join kind=leftouter accessLogs on trackingReference_s`,
+    dynamicFilterBaseQuery: 'AzureDiagnostics\n| where Category =~ "FrontDoorWebApplicationFirewallLog"',
     options: [
       { label: "TimeGenerated", clause: '| where TimeGenerated > ago(24h)' },
-      { label: "action_s", clause: '| where action_s == "Block"' },
+      { label: "action_s", clause: '| where action_s =~ "Block"' },
       { label: "ruleName_s", clause: '| where ruleName_s == ""' },
       { label: "requestUri_s", clause: '| where requestUri_s contains ""' },
-      { label: "clientIP_s", clause: '| where clientIP_s == ""' },
+      { label: "Client_IP", clause: '| where Client_IP == ""' },
+      { label: "Country", clause: '| where Country == ""' },
       { label: "trackingReference_s", clause: '| where trackingReference_s == ""' },
       { label: "socketIP_s", clause: '| where socketIP_s == ""' },
     ],
-    projectColumns: ["TimeGenerated", "Resource", "host_s", "action_s", "ruleName_s", "requestUri_s", "clientIP_s", "trackingReference_s", "socketIP_s"],
+    projectColumns: [
+      "TimeGenerated",
+      "Resource",
+      "host_s",
+      "action_s",
+      "ruleName_s",
+      "requestUri_s",
+      "Client_IP",
+      "Country",
+      "trackingReference_s",
+      "socketIP_s"
+    ],
+    columnExpressions: {
+      Country: 'Country = coalesce(Country, "Unknown")'
+    },
+    multilineProject: true,
     dynamicFilters: [
       { label: "AFD Resource Name", field: "Resource", clauseTemplate: (val) => formatFilterClause("Resource", val) },
       { label: "DNS Name (host_s)", field: "host_s", clauseTemplate: (val) => formatFilterClause("host_s", val) },
@@ -486,12 +513,141 @@ export const PRESETS: PresetQuery[] = [
       { label: "ADF Resource Name", field: "Resource", clauseTemplate: (val) => formatFilterClause("Resource", val) },
       { label: "Log Category", field: "Category", clauseTemplate: (val) => formatFilterClause("Category", val) }
     ]
+  },
+  {
+    id: "aks-istio-ingress",
+    name: "Container V2 Log",
+    description: "ContainerLogV2 logs with parsed HTTP method, path, response code, upstream, and client IP",
+    baseQuery: `ContainerLogV2
+| extend LogParts = split(LogMessage, " ")
+| extend 
+    Timestamp = todatetime(LogParts[0]),
+    Method = replace_string(tostring(LogParts[1]), '"', ''),
+    Path = LogParts[2],
+    Protocol = replace_string(tostring(LogParts[3]), '"', ''),
+    ResponseCode = toint(LogParts[4]),
+    RequestID = replace_string(tostring(LogParts[14]), '"', ''),
+    Authority = replace_string(tostring(LogParts[15]), '"', ''),
+    UpstreamHost = replace_string(tostring(LogParts[16]), '"', ''),
+    UpstreamCluster = LogParts[17],
+    ClientIP = LogParts[20]
+| order by TimeGenerated desc`,
+    dynamicFilterBaseQuery: 'ContainerLogV2',
+    options: [
+      { label: "TimeGenerated", clause: '| where TimeGenerated > ago(24h)' },
+      { label: "PodName", clause: '| where PodName contains ""' },
+      { label: "ResponseCode", clause: '| where ResponseCode between (400 .. 599)' },
+      { label: "Method", clause: '| where Method == ""' },
+      { label: "Path", clause: '| where Path contains ""' },
+      { label: "UpstreamHost", clause: '| where UpstreamHost contains ""' },
+      { label: "UpstreamCluster", clause: '| where UpstreamCluster contains ""' },
+      { label: "ClientIP", clause: '| where ClientIP == ""' },
+      { label: "RequestID", clause: '| where RequestID == ""' },
+      { label: "LogMessage", clause: '| where LogMessage contains ""' }
+    ],
+    projectColumns: [
+      "TimeGenerated",
+      "Method",
+      "Path",
+      "ResponseCode",
+      "UpstreamHost",
+      "UpstreamCluster",
+      "ClientIP",
+      "RequestID",
+      "LogMessage"
+    ],
+    dynamicFilters: [
+      { label: "Pod Name", field: "PodName", clauseTemplate: (val) => formatFilterClause("PodName", val) },
+      { label: "Pod Namespace", field: "PodNamespace", clauseTemplate: (val) => formatFilterClause("PodNamespace", val) }
+    ]
+  },
+  {
+    id: "adf-activity-runs",
+    name: "ADF Activity Runs",
+    description: "Azure Data Factory ActivityRuns telemetry including pipeline runs, SQL stored procedures, URLs, and inputs/outputs",
+    baseQuery: `AzureDiagnostics
+| where Category == "ActivityRuns"`,
+    dynamicFilterBaseQuery: 'AzureDiagnostics\n| where Category == "ActivityRuns"',
+    options: [
+      { label: "TimeGenerated", clause: '| where TimeGenerated > ago(24h)' },
+      { label: "OperationName", clause: '| where OperationName == ""' },
+      { label: "CorrelationId", clause: '| where CorrelationId == ""' },
+      { label: "status_s", clause: '| where status_s == ""' },
+      { label: "activityType_s", clause: '| where activityType_s == ""' },
+      { label: "pipelineName_s", clause: '| where pipelineName_s contains ""' },
+      { label: "pipelineRunId_g", clause: '| where pipelineRunId_g == ""' },
+      { label: "UserProperties_Group_s", clause: '| where UserProperties_Group_s contains ""' },
+      { label: "Input_url_s", clause: '| where Input_url_s contains ""' },
+      { label: "Input_storedProcedureName_s", clause: '| where Input_storedProcedureName_s contains ""' }
+    ],
+    projectColumns: [
+      "TimeGenerated",
+      "OperationName",
+      "CorrelationId",
+      "status_s",
+      "activityType_s",
+      "body_s",
+      "endTime_t",
+      "env_dt_traceId_g",
+      "pipelineName_s",
+      "pipelineRunId_g",
+      "Input_source_type_s",
+      "UserProperties_Group_s",
+      "Output_billingReference_activityType_s",
+      "Output_billingReference_billableDuration_s",
+      "Output_billingReference_totalBillableDuration_s",
+      "Input_dataset_referenceName_s",
+      "Input_source_storedProcedureParameters_Region_s",
+      "Input_source_storedProcedureParameters_GroupName_s",
+      "Input_source_sqlReaderStoredProcedureName_s",
+      "Input_variableName_s",
+      "Output_name_s",
+      "Input_url_s",
+      "Input_method_s",
+      "Input_headers_Content_Type_s",
+      "Input_headers_Accept_s",
+      "Input_body_s",
+      "Input_dataset_parameters_folderPath_s",
+      "Input_fieldList_s",
+      "Input_storeSettings_type_s",
+      "Input_storedProcedureName_s"
+    ],
+    dynamicFilters: [
+      { label: "ADF Resource Name", field: "Resource", clauseTemplate: (val) => formatFilterClause("Resource", val) },
+      { label: "Pipeline Name", field: "pipelineName_s", clauseTemplate: (val) => formatFilterClause("pipelineName_s", val) },
+      { label: "Status", field: "status_s", clauseTemplate: (val) => formatFilterClause("status_s", val) }
+    ]
+  },
+  {
+    id: "vm-heartbeat",
+    name: "VM Heartbeat Availability",
+    description: "Virtual machine heartbeat availability percentage in 10-minute bins",
+    baseQuery: `Heartbeat
+| where ResourceType contains "virtualMachines"
+| where Computer contains "raefordprod" or Computer contains "hammondprod" or Computer contains "jaxprod" or Computer contains "lenprod" or Computer contains "rialprod" or Computer contains "brprod" or Computer contains "pbprod" or Computer contains "wilmerprod" or Computer contains "jeffcityprod" or Computer contains "nvprod"
+| summarize heartbeat_count = count() by bin(TimeGenerated, 10m), Computer
+| extend heartbeat_percentage = iif((heartbeat_count / 10) * 100 > 100, 100, (heartbeat_count / 10) * 100)`,
+    dynamicFilterBaseQuery: 'Heartbeat\n| where ResourceType contains "virtualMachines"',
+    options: [
+      { label: "TimeGenerated", clause: '| where TimeGenerated > ago(24h)' },
+      { label: "ResourceGroup", clause: '| where ResourceGroup contains ""' },
+      { label: "Computer", clause: '| where Computer contains ""' },
+      { label: "heartbeat_percentage", clause: '| where heartbeat_percentage < 100' }
+    ],
+    projectColumns: ["TimeGenerated", "Computer", "heartbeat_percentage"],
+    dynamicFilters: [
+      { label: "Resource Group", field: "ResourceGroup", clauseTemplate: (val) => formatFilterClause("ResourceGroup", val) },
+      { label: "Computer", field: "Computer", clauseTemplate: (val) => formatFilterClause("Computer", val) }
+    ]
   }
 ];
 
 export const presetColors: Record<string, { bg: string; text: string }> = {
   custom: { bg: "#4f46e5", text: "#FFFFFF" },
+  "vm-heartbeat": { bg: "#107C10", text: "#FFFFFF" },
   "adf-pipeline-logs": { bg: "#0072C6", text: "#FFFFFF" },
+  "adf-activity-runs": { bg: "#005a9e", text: "#FFFFFF" },
+  "aks-istio-ingress": { bg: "#326ce5", text: "#FFFFFF" },
   "afd-access": { bg: "#0078D4", text: "#FFFFFF" },
   "afd-firewall": { bg: "#D13438", text: "#FFFFFF" },
   "azfw-network": { bg: "#107C10", text: "#FFFFFF" },

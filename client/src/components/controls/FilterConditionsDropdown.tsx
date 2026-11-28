@@ -116,7 +116,9 @@ export function FilterConditionsDropdown({
                   : opt.clause.match(/\b(!?has)\s*\(([^)]+)\)/i)
                   ? (opt.clause.match(/\b(!?has)\s*\(([^)]+)\)/i)?.[2] ?? "'400','500'")
                   : (opt.clause.match(/"([^"]*)"/)?.[1] ?? "");
-                const currentVal = optionValues[opt.label] !== undefined ? optionValues[opt.label] : defaultVal;
+                const currentVal = checked
+                  ? (optionValues[opt.label] !== undefined ? optionValues[opt.label] : defaultVal)
+                  : (optionValues[opt.label] || "");
 
                 return (
                   <div
@@ -135,8 +137,12 @@ export function FilterConditionsDropdown({
                         name={`conditionCheck_${opt.label}`}
                         type="checkbox"
                         checked={checked}
-                        onChange={() => {}}
-                        style={{ flexShrink: 0 }}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          onToggleOption(opt);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        style={{ flexShrink: 0, cursor: "pointer" }}
                       />
                       <span style={{ fontWeight: checked ? 700 : 500, fontSize: "12px", color: checked ? "var(--color-text-primary)" : "var(--color-accent-action)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={opt.label}>
                         {opt.label}

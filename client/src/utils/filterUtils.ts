@@ -1,4 +1,197 @@
-import type { FilterOperator, PresetOption } from "../types";
+import type { FilterOperator, PresetOption, ValueTypeFilter } from "../types";
+
+export const VALUE_FILTER_OPERATORS: ReadonlyArray<{ value: FilterOperator; label: string }> = [
+  { value: "contains", label: "Contains" },
+  { value: "==", label: "Equals (==)" },
+  { value: "startswith", label: "Starts With" },
+  { value: "endswith", label: "Ends With" },
+  { value: "!contains", label: "Not Contains" },
+  { value: "!=", label: "Not Equals (!=)" }
+];
+
+export const COMPARISON_FILTER_OPERATORS: ReadonlyArray<{ value: FilterOperator; label: string }> = [
+  { value: "<", label: "< (Less Than)" },
+  { value: "<=", label: "<= (Less or Equal)" },
+  { value: ">", label: "> (Greater Than)" },
+  { value: ">=", label: ">= (Greater or Equal)" }
+];
+
+export const VALUE_TYPE_OPTIONS: ReadonlyArray<{ value: ValueTypeFilter; label: string }> = [
+  { value: "all", label: "All Types" },
+  { value: "integer", label: "Integer" },
+  { value: "float", label: "Float" },
+  { value: "ip", label: "IP Address" },
+  { value: "alphanumeric", label: "Alphanumeric" },
+  { value: "alphabetic", label: "Alphabetic" }
+];
+
+const IPV4_OCTET_PATTERN = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const IPV4_REGEX = new RegExp(`^${IPV4_OCTET_PATTERN}(?:\\.${IPV4_OCTET_PATTERN}){3}$`);
+const HEXTET_REGEX = /^[0-9a-fA-F]{1,4}$/;
+const INTEGER_REGEX = /^[+-]?\d+$/;
+const FLOAT_REGEX = /^[+-]?(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$/;
+const ALPHANUMERIC_REGEX = /^[a-zA-Z0-9]+$/;
+const ALPHABETIC_REGEX = /^\p{L}+$/u;
+
+export function isIntegerValue(val: string): boolean {
+  return INTEGER_REGEX.test(val.trim());
+}
+
+export function isFloatValue(val: string): boolean {
+  return FLOAT_REGEX.test(val.trim());
+}
+
+export function isValidIPv4(val: string): boolean {
+  return IPV4_REGEX.test(val.trim());
+}
+
+export function isValidIPv6(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed || !trimmed.includes(":")) return false;
+
+  const zoneParts = trimmed.split("%");
+  if (zoneParts.length > 2) return false;
+  if (zoneParts.length === 2 && !/^[a-zA-Z0-9._-]+$/.test(zoneParts[1])) return false;
+
+  const addr = zoneParts[0];
+  const doubleColonParts = addr.split("::");
+  if (doubleColonParts.length > 2) return false;
+
+  const hasCompression = doubleColonParts.length === 2;
+  const leftRaw = doubleColonParts[0] ? doubleColonParts[0].split(":") : [];
+  const rightRaw = hasCompression && doubleColonParts[1] ? doubleColonParts[1].split(":") : [];
+
+  let embeddedIpv4Groups = 0;
+  if (hasCompression) {
+    if (leftRaw.some((g) => g.includes("."))) return false;
+    const lastRight = rightRaw[rightRaw.length - 1];
+    if (lastRight && lastRight.includes(".")) {
+      if (!isValidIPv4(lastRight)) return false;
+      rightRaw.pop();
+      embeddedIpv4Groups = 2;
+    }
+    if (rightRaw.some((g) => g.includes("."))) return false;
+  } else {
+    const lastLeft = leftRaw[leftRaw.length - 1];
+    if (lastLeft && lastLeft.includes(".")) {
+      if (!isValidIPv4(lastLeft)) return false;
+      leftRaw.pop();
+      embeddedIpv4Groups = 2;
+    }
+    if (leftRaw.some((g) => g.includes("."))) return false;
+  }
+
+  const allHextets = [...leftRaw, ...rightRaw];
+  if (!allHextets.every((g) => HEXTET_REGEX.test(g))) return false;
+
+  const totalGroups = allHextets.length + embeddedIpv4Groups;
+  return hasCompression ? totalGroups < 8 : totalGroups === 8;
+}
+
+function isValidPort(portStr: string): boolean {
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  return port >= 0 && port <= 65535;
+}
+
+export function isIpAddressValue(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (isValidIPv4(trimmed) || isValidIPv6(trimmed)) return true;
+
+  // Handle [IPv6]:port
+  const bracketMatch = trimmed.match(/^\[([^\]]+)\]:(\d{1,5})$/);
+  if (bracketMatch) {
+    return isValidIPv6(bracketMatch[1]) && isValidPort(bracketMatch[2]);
+  }
+
+  // Handle IPv4:port
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx > 0 && colonIdx === trimmed.lastIndexOf(":")) {
+    const hostPart = trimmed.slice(0, colonIdx);
+    const portPart = trimmed.slice(colonIdx + 1);
+    if (isValidIPv4(hostPart) && isValidPort(portPart)) return true;
+  }
+
+  // Handle CIDR notation (IPv4/0-32 or IPv6/0-128)
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx > 0 && slashIdx === trimmed.lastIndexOf("/")) {
+    const ipPart = trimmed.slice(0, slashIdx);
+    const prefixPart = trimmed.slice(slashIdx + 1);
+    if (!/^\d{1,3}$/.test(prefixPart)) return false;
+    const prefix = Number(prefixPart);
+    if (isValidIPv4(ipPart) && prefix >= 0 && prefix <= 32) return true;
+    if (isValidIPv6(ipPart) && prefix >= 0 && prefix <= 128) return true;
+  }
+
+  return false;
+}
+
+export function isAlphanumericValue(val: string): boolean {
+  return ALPHANUMERIC_REGEX.test(val.trim());
+}
+
+export function isAlphabeticValue(val: string): boolean {
+  return ALPHABETIC_REGEX.test(val.trim());
+}
+
+const VALUE_TYPE_VALIDATORS: Record<Exclude<ValueTypeFilter, "all">, (val: string) => boolean> = {
+  integer: isIntegerValue,
+  float: isFloatValue,
+  ip: isIpAddressValue,
+  alphanumeric: isAlphanumericValue,
+  alphabetic: isAlphabeticValue
+};
+
+export function matchesValueType(valStr: unknown, valueType: ValueTypeFilter): boolean {
+  if (valueType === "all") return true;
+  const val = String(valStr ?? "");
+  return VALUE_TYPE_VALIDATORS[valueType](val);
+}
+
+export function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+
+    if (quote) {
+      if (char === quote && input[i - 1] !== "\\") {
+        quote = null;
+      }
+      continue;
+    }
+
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+
+    if (char === "(" || char === "[" || char === "{") {
+      depth++;
+    } else if (char === ")" || char === "]" || char === "}") {
+      depth = Math.max(0, depth - 1);
+    } else if (char === "," && depth === 0) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+
+  parts.push(input.slice(start));
+  return parts;
+}
+
+export function parseProjectedColumnNames(projectClause: string): string[] {
+  return splitTopLevelCommas(projectClause)
+    .map((item) => {
+      const parts = (item ?? "").trim().split("=");
+      return (parts[0] ?? "").trim();
+    })
+    .filter(Boolean);
+}
 
 export function formatFilterClause(field: string, val: string | string[]): string {
   if (Array.isArray(val)) {
@@ -7,6 +200,35 @@ export function formatFilterClause(field: string, val: string | string[]): strin
     return `| where ${field} in (${val.map((v) => `"${v}"`).join(", ")})`;
   }
   return val ? `| where ${field} == "${val}"` : "";
+}
+
+export function computeDynamicFilterValues(
+  dynamicFilters: { field: string; label?: string }[],
+  rows: Record<string, string>[],
+  selected: Record<string, string[]>
+): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  for (let i = 0; i < dynamicFilters.length; i++) {
+    const filter = dynamicFilters[i];
+    const hasOwnSelection = (selected[filter.field] || []).length > 0;
+    let matchingRows = rows;
+
+    for (let j = 0; j < dynamicFilters.length; j++) {
+      if (j === i) continue;
+      const otherFilter = dynamicFilters[j];
+      const selectedVals = selected[otherFilter.field];
+      if (selectedVals && selectedVals.length > 0) {
+        if (j > i && hasOwnSelection) {
+          continue;
+        }
+        matchingRows = matchingRows.filter((row) => selectedVals.includes(row[otherFilter.field]));
+      }
+    }
+    const distinctVals = Array.from(new Set(matchingRows.map((r) => r[filter.field]).filter(Boolean)));
+    distinctVals.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+    result[filter.field] = distinctVals;
+  }
+  return result;
 }
 
 export function getRelatedColumns(
@@ -36,13 +258,7 @@ export function getRelatedColumns(
   const projectMatches = [...activeCode.matchAll(/\|\s*project\s+([^|]+)/gi)];
   if (projectMatches.length > 0) {
     const lastProjectClause = (projectMatches[projectMatches.length - 1]?.[1] ?? "").trim();
-    const projectedNames = lastProjectClause
-      .split(",")
-      .map((item) => {
-        const parts = (item ?? "").trim().split("=");
-        return (parts[0] ?? "").trim();
-      })
-      .filter(Boolean);
+    const projectedNames = parseProjectedColumnNames(lastProjectClause);
 
     const projectedSet = new Set(projectedNames.map((n) => n.toLowerCase()));
     const matched = tableColumns.filter((col) => projectedSet.has((col ?? "").toLowerCase()));
@@ -68,6 +284,7 @@ export function matchesValueOperator(valStr: unknown, op: FilterOperator, search
   if (!searchTerm) return true;
 
   const val = String(valStr ?? "");
+  const valTrimmedLower = val.trim().toLowerCase();
   const valLower = val.toLowerCase();
   const searchLower = searchTerm.toLowerCase();
 
@@ -78,10 +295,16 @@ export function matchesValueOperator(valStr: unknown, op: FilterOperator, search
     return !valLower.includes(searchLower);
   }
   if (op === "==") {
-    return valLower === searchLower;
+    return valTrimmedLower === searchLower;
   }
   if (op === "!=") {
-    return valLower !== searchLower;
+    return valTrimmedLower !== searchLower;
+  }
+  if (op === "startswith") {
+    return valTrimmedLower.startsWith(searchLower);
+  }
+  if (op === "endswith") {
+    return valTrimmedLower.endsWith(searchLower);
   }
 
   // Numeric or Date Comparison operators: <, <=, >, >=
@@ -119,6 +342,17 @@ export function matchesValueOperator(valStr: unknown, op: FilterOperator, search
   return false;
 }
 
+export function filterValuesByCriteria(
+  values: string[],
+  search: string,
+  op: FilterOperator,
+  valueType: ValueTypeFilter = "all"
+): string[] {
+  return values.filter(
+    (val) => matchesValueType(val, valueType) && matchesValueOperator(val, op, search)
+  );
+}
+
 export function evaluateFilterCondition(
   rawVal: unknown,
   selectedSet: Set<string>,
@@ -134,7 +368,7 @@ export function evaluateFilterCondition(
     return !selectedSet.has(strVal);
   }
 
-  // Comparison operators: <, <=, >, >=
+  // Comparison and prefix/suffix operators: startswith, endswith, <, <=, >, >=
   return Array.from(selectedSet).some((targetStr) =>
     matchesValueOperator(strVal, op, targetStr)
   );

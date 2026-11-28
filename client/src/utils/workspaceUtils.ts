@@ -107,6 +107,8 @@ export function createInitialTab(id: string, title?: string, initialWsId: string
     presetOptions: new Set(),
     presetProjectColumns: new Set(),
     dynamicFilterValues: {},
+    dynamicFilterRows: [],
+    loadingDynamicFilters: false,
     selectedDynamicFilters: {},
     filterSearch: {},
     optionOperators: {},

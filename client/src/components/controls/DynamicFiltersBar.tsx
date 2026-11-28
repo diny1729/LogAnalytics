@@ -1,4 +1,11 @@
+import { useState } from "react";
 import { ChevronDown, ChevronUp, Search, SlidersHorizontal } from "lucide-react";
+import type { FilterOperator, ValueTypeFilter } from "../../types";
+import {
+  VALUE_FILTER_OPERATORS,
+  VALUE_TYPE_OPTIONS,
+  filterValuesByCriteria
+} from "../../utils/filterUtils";
 
 export interface DynamicFilterItem {
   label: string;
@@ -20,6 +27,7 @@ export interface DynamicFiltersBarProps {
   onClearAll: (field: string) => void;
   onToggleValue: (field: string, val: string) => void;
   isMandatory?: boolean;
+  loadingFilters?: boolean;
 }
 
 export function DynamicFiltersBar({
@@ -35,8 +43,12 @@ export function DynamicFiltersBar({
   onSelectAll,
   onClearAll,
   onToggleValue,
-  isMandatory = false
+  isMandatory = false,
+  loadingFilters = false
 }: DynamicFiltersBarProps) {
+  const [filterOperators, setFilterOperators] = useState<Record<string, FilterOperator>>({});
+  const [filterValueTypes, setFilterValueTypes] = useState<Record<string, ValueTypeFilter>>({});
+
   if (!dynamicFilters || dynamicFilters.length === 0) return null;
 
   return (
@@ -63,7 +75,12 @@ export function DynamicFiltersBar({
             <span style={{ color: "#ef4444", fontSize: "14px", fontWeight: 800 }} title="Required for this preset">*</span>
           )}
         </span>
-        {totalActiveDynamicFilters > 0 ? (
+        {loadingFilters ? (
+          <span style={{ fontSize: "12px", color: "var(--color-text-muted)", display: "flex", alignItems: "center", gap: "6px" }}>
+            <span style={{ display: "inline-block", width: "11px", height: "11px", border: "2px solid rgba(255,255,255,0.2)", borderTopColor: "var(--color-accent-action, #6F7B60)", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+            <span>Loading filter options...</span>
+          </span>
+        ) : totalActiveDynamicFilters > 0 ? (
           <span style={{ fontSize: "12px", color: "#6F7B60", fontWeight: 600, display: "flex", alignItems: "center", gap: "4px" }}>
             <span>✓</span>
             <span>{totalActiveDynamicFilters} filter {totalActiveDynamicFilters === 1 ? "value" : "values"} active</span>
@@ -92,14 +109,15 @@ export function DynamicFiltersBar({
       <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", position: "relative", zIndex: openDynamicField ? 9999 : 5 }}>
         {dynamicFilters.map((filter) => {
           const rawValues = dynamicFilterValues[filter.field] || [];
-          const sortedValues = [...rawValues].sort((a, b) =>
+          const selectedVals = selectedDynamicFilters[filter.field] || [];
+          const combinedValues = Array.from(new Set([...rawValues, ...selectedVals]));
+          const sortedValues = [...combinedValues].sort((a, b) =>
              a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
           );
-          const searchTerm = (filterSearch[filter.field] || "").trim().toLowerCase();
-          const matchingValues = searchTerm
-            ? sortedValues.filter((val) => val.toLowerCase().includes(searchTerm))
-            : sortedValues;
-          const selectedVals = selectedDynamicFilters[filter.field] || [];
+          const searchTerm = filterSearch[filter.field] || "";
+          const currentOp = filterOperators[filter.field] || "contains";
+          const currentType = filterValueTypes[filter.field] || "all";
+          const matchingValues = filterValuesByCriteria(sortedValues, searchTerm, currentOp, currentType);
           const isOpen = openDynamicField === filter.field;
           const hasSelection = selectedVals.length > 0;
 
@@ -170,6 +188,58 @@ export function DynamicFiltersBar({
                   </div>
 
                   <div className="dynamic-filter-inputs" style={{ padding: "12px" }}>
+                    <div className="flyout-filter-controls" style={{ padding: 0, marginBottom: "2px" }}>
+                      <div className="flyout-control-group">
+                        <label htmlFor={`dynamic-op-${filter.field}`} className="flyout-control-label">
+                          Match
+                        </label>
+                        <select
+                          id={`dynamic-op-${filter.field}`}
+                          name={`dynamicOp_${filter.field}`}
+                          aria-label={`${filter.label} filter operator`}
+                          className="flyout-select"
+                          value={currentOp}
+                          onChange={(e) =>
+                            setFilterOperators((prev) => ({
+                              ...prev,
+                              [filter.field]: e.target.value as FilterOperator
+                            }))
+                          }
+                        >
+                          {VALUE_FILTER_OPERATORS.map((op) => (
+                            <option key={op.value} value={op.value}>
+                              {op.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flyout-control-group">
+                        <label htmlFor={`dynamic-type-${filter.field}`} className="flyout-control-label">
+                          Type
+                        </label>
+                        <select
+                          id={`dynamic-type-${filter.field}`}
+                          name={`dynamicType_${filter.field}`}
+                          aria-label={`${filter.label} value type`}
+                          className="flyout-select"
+                          value={currentType}
+                          onChange={(e) =>
+                            setFilterValueTypes((prev) => ({
+                              ...prev,
+                              [filter.field]: e.target.value as ValueTypeFilter
+                            }))
+                          }
+                        >
+                          {VALUE_TYPE_OPTIONS.map((vt) => (
+                            <option key={vt.value} value={vt.value}>
+                              {vt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
                     <div className="filter-search-box">
                       <Search size={14} className="filter-search-icon" />
                       <input
@@ -177,7 +247,7 @@ export function DynamicFiltersBar({
                         name={`filterSearch_${filter.field}`}
                         type="text"
                         className="filter-search-field"
-                        placeholder={`Search ${filter.label}...`}
+                        placeholder={`Search ${filter.label} (int, float, IP, text)...`}
                         value={filterSearch[filter.field] || ""}
                         onChange={(e) => onSearchChange(filter.field, e.target.value)}
                       />
@@ -213,7 +283,16 @@ export function DynamicFiltersBar({
 
                     <div className="dynamic-filter-options-list" style={{ maxHeight: "180px" }}>
                       {matchingValues.length === 0 ? (
-                        <div className="dynamic-filter-empty">No matching values found</div>
+                        <div className="dynamic-filter-empty" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", padding: "16px", color: "var(--color-text-muted)" }}>
+                          {loadingFilters ? (
+                            <>
+                              <span style={{ display: "inline-block", width: "12px", height: "12px", border: "2px solid rgba(255,255,255,0.2)", borderTopColor: "var(--color-accent-action, #6F7B60)", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+                              <span>Loading options...</span>
+                            </>
+                          ) : (
+                            "No matching values found"
+                          )}
+                        </div>
                       ) : (
                         matchingValues.map((val, idx) => {
                           const isSelected = selectedVals.includes(val);

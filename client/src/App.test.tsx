@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import * as msalReact from "@azure/msal-react";
 import * as api from "./api";
+import { findMatchingPreset, validateKql, updateQueryDynamicFilter, updateQueryProjectColumns, healCorruptedWafBlocksQuery } from "./utils/kqlUtils";
+import { parseProjectedColumnNames } from "./utils/filterUtils";
+import { PRESETS } from "./constants/presets";
 
 vi.mock("@azure/msal-react", () => ({
   useMsal: vi.fn(),
@@ -524,5 +527,360 @@ describe("App", () => {
       expect(getSummaryPagerText()).toContain("Page 2 of 3 (120 distinct groups)");
     }, { timeout: 4000 });
   }, 15000);
+
+  it("applies the updated AFD Firewall Log query joining wafBlocks and accessLogs with Country mapping", async () => {
+    render(<App />);
+
+    // Click preset "AFD Firewall Log"
+    const presetBtn = screen.getByRole("button", { name: /AFD Firewall Log/i });
+    fireEvent.click(presetBtn);
+
+    const textarea = document.querySelector("textarea.query-editor") as HTMLTextAreaElement;
+    expect(textarea.value).toContain("let wafBlocks = AzureDiagnostics");
+    expect(textarea.value).toContain('Category =~ "FrontDoorWebApplicationFirewallLog"');
+    expect(textarea.value).toContain('action_s =~ "Block"');
+    expect(textarea.value).toContain("Client_IP = clientIP_s");
+    expect(textarea.value).toContain("let accessLogs = AzureDiagnostics");
+    expect(textarea.value).toContain('Category =~ "FrontDoorAccessLog"');
+    expect(textarea.value).toContain("isnotempty(trackingReference_s)");
+    expect(textarea.value).toContain('Country = coalesce(clientCountry_s, "Unknown")');
+    expect(textarea.value).toContain("summarize take_any(Country) by trackingReference_s");
+    expect(textarea.value).toContain("wafBlocks\n| join kind=leftouter accessLogs on trackingReference_s");
+    expect(textarea.value).toContain('Country = coalesce(Country, "Unknown")');
+
+    // Validate that syntax check does not produce errors on '=~'
+    const syntaxErrors = validateKql(textarea.value);
+    expect(syntaxErrors).toEqual([]);
+
+    // Validate findMatchingPreset correctly maps this query to afd-firewall
+    const matchedPreset = findMatchingPreset(textarea.value);
+    expect(matchedPreset.id).toBe("afd-firewall");
+
+    // Validate that dynamic filters are inserted cleanly after the join and before project
+    const resourceFilter = matchedPreset.dynamicFilters?.find(f => f.field === "Resource")!;
+    expect(resourceFilter).toBeDefined();
+
+    const queryWithFilter = updateQueryDynamicFilter(
+      textarea.value,
+      "Resource",
+      resourceFilter,
+      [],
+      ["my-afd-resource"]
+    );
+
+    // Verify filter is inserted into the main query pipeline without breaking let statements
+    expect(queryWithFilter).toContain("let wafBlocks = AzureDiagnostics");
+    expect(queryWithFilter).toContain("let accessLogs = AzureDiagnostics");
+    expect(queryWithFilter).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*where Resource == "my-afd-resource"\s*\|\s*project/);
+
+    const syntaxWithFilter = validateKql(queryWithFilter);
+    expect(syntaxWithFilter).toEqual([]);
+
+    // Verify removing dynamic filter cleanly restores the query
+    const queryWithoutFilter = updateQueryDynamicFilter(
+      queryWithFilter,
+      "Resource",
+      resourceFilter,
+      ["my-afd-resource"],
+      []
+    );
+    expect(queryWithoutFilter).not.toContain('Resource == "my-afd-resource"');
+    // Verify Project Columns dropdown button displays 10 / 10 and not 11 / 10
+    expect(screen.getByText(/Project Columns \(10 \/ 10\)/i)).toBeInTheDocument();
+
+    // Verify parseProjectedColumnNames properly ignores commas inside parentheses like coalesce(Country, "Unknown")
+    expect(parseProjectedColumnNames('TimeGenerated, Country = coalesce(Country, "Unknown"), socketIP_s')).toEqual([
+      "TimeGenerated",
+      "Country",
+      "socketIP_s"
+    ]);
+
+    // Test toggling project column via the UI dropdown
+    const projDropdownBtn = screen.getByText(/Project Columns/i);
+    fireEvent.click(projDropdownBtn);
+
+    const trackingRefCheckbox = screen.getByText("trackingReference_s");
+    fireEvent.click(trackingRefCheckbox);
+
+    // Verify let wafBlocks is completely intact with its semicolon and not replaced
+    expect(textarea.value).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    // Verify outer project is after the join
+    expect(textarea.value).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project/);
+    expect(textarea.value).not.toContain("Country = coalesce(Count\nlet accessLogs");
+
+    // Also uncheck socketIP_s
+    const socketIpCheckbox = screen.getByText("socketIP_s");
+    fireEvent.click(socketIpCheckbox);
+
+    // Verify let wafBlocks STILL has its semicolon and internal project intact
+    expect(textarea.value).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    // Verify outer project does not contain trackingReference_s or socketIP_s
+    const lastProject = textarea.value.slice(textarea.value.lastIndexOf("| project"));
+    expect(lastProject).not.toContain("trackingReference_s");
+    expect(lastProject).not.toContain("socketIP_s");
+    expect(lastProject).toContain("host_s");
+    expect(lastProject).toContain("Country = coalesce(Country, \"Unknown\")");
+  });
+
+  it("never corrupts let wafBlocks even if all columns are deselected and reselected", () => {
+    const afdPreset = PRESETS.find((p) => p.id === "afd-firewall")!;
+
+    // Start with the initial query
+    const initialQuery = afdPreset.baseQuery + "\n| project " + afdPreset.projectColumns.join(", ");
+
+    // 1. Deselect all columns
+    const emptyQuery = updateQueryProjectColumns(initialQuery, afdPreset, new Set());
+    expect(emptyQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    // No outer project clause
+    expect(emptyQuery).not.toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project/);
+
+    // 2. Select columns back (e.g. host_s, action_s)
+    const reselectedQuery = updateQueryProjectColumns(emptyQuery, afdPreset, new Set(["host_s", "action_s"]));
+    // let wafBlocks MUST remain untouched
+    expect(reselectedQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    // Outer project must be at the end after the join
+    expect(reselectedQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project \n    host_s, \n    action_s/);
+  });
+
+  it("heals a corrupted wafBlocks query if the project was previously placed between wafBlocks and accessLogs", () => {
+    const corruptedQuery = `let wafBlocks = AzureDiagnostics
+    | where Category =~ "FrontDoorWebApplicationFirewallLog"
+    | where action_s =~ "Block"
+| project
+    TimeGenerated,
+    Resource,
+    host_s,
+    action_s,
+    ruleName_s,
+    requestUri_s,
+    Client_IP,
+    Country = coalesce(Country, "Unknown")
+let accessLogs = AzureDiagnostics
+    | where Category =~ "FrontDoorAccessLog"
+    | where isnotempty(trackingReference_s)
+    | extend Country = coalesce(clientCountry_s, "Unknown")
+    | summarize take_any(Country) by trackingReference_s;
+wafBlocks
+| join kind=leftouter accessLogs on trackingReference_s`;
+
+    const afdPreset = PRESETS.find((p) => p.id === "afd-firewall")!;
+    const fixedQuery = updateQueryProjectColumns(corruptedQuery, afdPreset, new Set(["host_s", "action_s"]));
+
+    // Must have restored the canonical wafBlocks semicolon
+    expect(fixedQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    // Misplaced project inside wafBlocks must be gone
+    expect(fixedQuery).not.toContain("Country = coalesce(Country, \"Unknown\")\nlet accessLogs");
+    // Outer project must be cleanly positioned after the join
+    expect(fixedQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project \n    host_s, \n    action_s/);
+  });
+
+  it("preserves Tab 1 filters, query and output when running a different query in Tab 2 and switching back", async () => {
+    vi.stubEnv("VITE_WORKSPACES", "Production/ProdWS:a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d");
+    vi.mocked(api.runQuery).mockImplementation(async (params) => {
+      const q = params.query;
+      if (q.includes("distinct Resource")) {
+        return {
+          tables: [{
+            name: "PrimaryResult",
+            columns: [{ name: "Resource", type: "string" }],
+            rows: [["afd-res-1"]]
+          }],
+          effectiveQuery: q
+        };
+      }
+      if (q.includes("FrontDoorWebApplicationFirewallLog")) {
+        return {
+          tables: [{
+            name: "PrimaryResult",
+            columns: [{ name: "Resource", type: "string" }, { name: "action_s", type: "string" }],
+            rows: [["afd-res-1", "Block"], ["afd-res-1", "Allow"]]
+          }],
+          effectiveQuery: q
+        };
+      }
+      return {
+        tables: [{
+          name: "PrimaryResult",
+          columns: [{ name: "CsMethod", type: "string" }, { name: "ScStatus", type: "int" }],
+          rows: [["GET", 200]]
+        }],
+        effectiveQuery: q
+      };
+    });
+
+    render(<App />);
+
+    // 1. In Tab 1, select AFD Firewall Log
+    const afdBtn = screen.getByRole("button", { name: /AFD Firewall Log/i });
+
+    fireEvent.click(afdBtn);
+
+    // Dynamic filters become visible
+    await waitFor(() => {
+      expect(screen.getByText(/Dynamic Filters \(Mandatory\)/i)).toBeInTheDocument();
+    });
+
+    // Open dynamic filter dropdown
+    const filterBtn = screen.getByRole("button", { name: /AFD Resource Name/i });
+    fireEvent.click(filterBtn);
+
+    // Wait for fetched options to be populated in the dropdown
+    await waitFor(() => {
+      expect(screen.getByText("afd-res-1")).toBeInTheDocument();
+    });
+
+    const menu = document.querySelector(".multiselect-dropdown-menu") as HTMLElement;
+    const selectAllBtn = within(menu).getByRole("button", { name: /^Select All/i });
+    fireEvent.click(selectAllBtn);
+
+    // Capture Tab 1 query before running (when editor is expanded)
+    const tab1SavedQuery = (document.querySelector("textarea.query-editor") as HTMLTextAreaElement).value;
+    expect(tab1SavedQuery).toContain("afd-res-1");
+
+    // Run Tab 1 query
+    const runBtn = screen.getByRole("button", { name: /^Run$/i });
+    await waitFor(() => {
+      expect(runBtn).not.toBeDisabled();
+    });
+    fireEvent.click(runBtn);
+
+    const getEditorQuery = () => {
+      const textarea = document.querySelector("textarea.query-editor") as HTMLTextAreaElement | null;
+      if (textarea) return textarea.value;
+      const bar = document.querySelector('[title="Click to expand editor"]');
+      return bar?.textContent || "";
+    };
+
+    // Verify Tab 1 query and results exist in result table
+    await waitFor(() => {
+      const q = getEditorQuery();
+      expect(q).toContain("FrontDoorWebApplicationFirewallLog");
+      const tables = document.querySelectorAll("table");
+      expect(tables.length).toBeGreaterThanOrEqual(1);
+      expect(within(tables[0]).getAllByText("afd-res-1").length).toBeGreaterThanOrEqual(1);
+    });
+
+    // 2. Click New Tab button
+    const addTabBtn = screen.getByTitle("Open New Query Tab");
+    fireEvent.click(addTabBtn);
+
+    // Verify Tab 2 is active (Query 2)
+    expect(screen.getByText("Query 2")).toBeInTheDocument();
+
+    // 3. In Tab 2, type a different custom query
+    const tab2Editor = document.querySelector("textarea.query-editor") as HTMLTextAreaElement;
+    fireEvent.change(tab2Editor, { target: { value: "AppServiceHTTPLogs | where CsMethod == 'GET'" } });
+
+    // Run Tab 2 query
+    const runBtnTab2 = screen.getByRole("button", { name: /^Run$/i });
+    expect(runBtnTab2).not.toBeDisabled();
+    fireEvent.click(runBtnTab2);
+
+    await waitFor(() => {
+      const table = document.querySelector<HTMLElement>(".results table");
+      expect(table).not.toBeNull();
+      expect(within(table!).getAllByText("GET").length).toBeGreaterThanOrEqual(1);
+    });
+
+    // 4. Switch back to Tab 1 (tab title is "AFD Firewall Log")
+    const queryTabs = document.querySelectorAll(".query-tab");
+    expect(queryTabs.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(queryTabs[0]);
+
+    // Verify Tab 1 query, dynamic filters, and result are STILL INTACT!
+    await waitFor(() => {
+      expect(getEditorQuery()).toBe(tab1SavedQuery);
+      expect(screen.getAllByText(/AFD Resource Name/i).length).toBeGreaterThanOrEqual(1);
+      const table = document.querySelector<HTMLElement>(".results table");
+      expect(table).not.toBeNull();
+      expect(within(table!).getAllByText("afd-res-1").length).toBeGreaterThanOrEqual(1);
+      expect(within(table!).queryByText("GET")).toBeNull();
+    });
+  });
+
+  it("updates action_s filter inside let wafBlocks and handles deselecting all actions", () => {
+    const afdPreset = PRESETS.find((p) => p.id === "afd-firewall")!;
+    const actionFilter = afdPreset.dynamicFilters?.find((f) => f.field === "action_s")!;
+    expect(actionFilter).toBeDefined();
+
+    const queryWithAllActions = updateQueryDynamicFilter(
+      afdPreset.baseQuery,
+      "action_s",
+      actionFilter,
+      [],
+      ["Allow", "AnomalyScoring", "Block", "Log"]
+    );
+    expect(queryWithAllActions).toContain('action_s in ("Allow", "AnomalyScoring", "Block", "Log")');
+    expect(queryWithAllActions).not.toContain('action_s =~ "Block"');
+
+    const queryCleared = updateQueryDynamicFilter(
+      queryWithAllActions,
+      "action_s",
+      actionFilter,
+      ["Allow", "AnomalyScoring", "Block", "Log"],
+      []
+    );
+    expect(queryCleared).not.toContain('action_s in ("Allow", "AnomalyScoring", "Block", "Log")');
+  });
+
+  it("updates KQL code editor when user selects all actions in Action (action_s) dropdown in the UI", async () => {
+    vi.stubEnv("VITE_WORKSPACES", "Production/ProdWS:a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d");
+    vi.mocked(api.runQuery).mockImplementation(async ({ query: q }) => {
+      if (q.includes("distinct action_s")) {
+        return {
+          tables: [{
+            name: "PrimaryResult",
+            columns: [{ name: "action_s", type: "string" }],
+            rows: [["Allow"], ["AnomalyScoring"], ["Block"], ["Log"]]
+          }],
+          effectiveQuery: q
+        };
+      }
+      return {
+        tables: [{
+          name: "PrimaryResult",
+          columns: [{ name: "Resource", type: "string" }],
+          rows: [["afd-res-1"]]
+        }],
+        effectiveQuery: q
+      };
+    });
+
+    render(<App />);
+
+    // Select AFD Firewall Log
+    const afdBtn = screen.getByRole("button", { name: /AFD Firewall Log/i });
+    fireEvent.click(afdBtn);
+
+    // Initial query has action_s =~ "Block"
+    const textarea = document.querySelector("textarea.query-editor") as HTMLTextAreaElement;
+    expect(textarea.value).toContain('action_s =~ "Block"');
+
+    // Wait for dynamic filters to mount
+    await waitFor(() => {
+      expect(screen.getByText(/Action \(action_s\)/i)).toBeInTheDocument();
+    });
+
+    // Open Action dropdown
+    const actionBtn = screen.getByRole("button", { name: /Action \(action_s\)/i });
+    fireEvent.click(actionBtn);
+
+    // Wait for options to populate
+    await waitFor(() => {
+      expect(screen.getByText("AnomalyScoring")).toBeInTheDocument();
+    });
+
+    // Click "Select All"
+    const menu = document.querySelector(".multiselect-dropdown-menu") as HTMLElement;
+    const selectAllBtn = within(menu).getByRole("button", { name: /^Select All/i });
+    fireEvent.click(selectAllBtn);
+
+    // Verify textarea query editor has all actions in (...) and NO LONGER action_s =~ "Block"
+    await waitFor(() => {
+      expect(textarea.value).toContain('action_s in ("Allow", "AnomalyScoring", "Block", "Log")');
+      expect(textarea.value).not.toContain('action_s =~ "Block"');
+    });
+  });
 });
+
 

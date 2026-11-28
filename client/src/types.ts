@@ -1,6 +1,24 @@
 import type { AzureWorkspace } from "./api";
 
-export type FilterOperator = "==" | "!=" | "contains" | "!contains" | "<" | "<=" | ">" | ">=";
+export type FilterOperator =
+  | "contains"
+  | "=="
+  | "startswith"
+  | "endswith"
+  | "!contains"
+  | "!="
+  | "<"
+  | "<="
+  | ">"
+  | ">=";
+
+export type ValueTypeFilter =
+  | "all"
+  | "integer"
+  | "float"
+  | "ip"
+  | "alphanumeric"
+  | "alphabetic";
 
 export type ParsedFilter = {
   id: string;
@@ -45,9 +63,12 @@ export type PresetQuery = {
   name: string;
   description: string;
   baseQuery: string;
+  dynamicFilterBaseQuery?: string;
   options: PresetOption[];
   projectColumns: string[];
   dynamicFilters?: DynamicFilterDef[];
+  columnExpressions?: Record<string, string>;
+  multilineProject?: boolean;
 };
 
 export type TabState = {
@@ -65,6 +86,8 @@ export type TabState = {
   presetOptions: Set<string>;
   presetProjectColumns: Set<string>;
   dynamicFilterValues: Record<string, string[]>;
+  dynamicFilterRows?: Record<string, string>[];
+  loadingDynamicFilters?: boolean;
   selectedDynamicFilters: Record<string, string[]>;
   filterSearch: Record<string, string>;
   optionOperators: Record<string, string>;

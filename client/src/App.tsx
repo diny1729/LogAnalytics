@@ -32,7 +32,7 @@ import type {
 } from "./types";
 import { PRESETS, CUSTOM_PRESET, starterQuery, presetColors, timespans } from "./constants/presets";
 import { THEMES } from "./constants/themes";
-import { formatFilterClause } from "./utils/filterUtils";
+import { formatFilterClause, parseProjectedColumnNames, computeDynamicFilterValues } from "./utils/filterUtils";
 import {
   findMatchingPreset,
   generateQuery,
@@ -41,7 +41,8 @@ import {
   clearAllPresetOptionsInQuery,
   updateQueryDynamicFilter,
   updateQueryProjectColumns,
-  updateQueryTimespan
+  updateQueryTimespan,
+  healCorruptedWafBlocksQuery
 } from "./utils/kqlUtils";
 import {
   getPredefinedWorkspaces,
@@ -97,20 +98,30 @@ export function App() {
   });
   const [activeTabId, setActiveTabId] = useState<string>("tab-1");
 
+  const tabsRef = useRef<TabState[]>(tabs);
+  tabsRef.current = tabs;
+
+  const activeTabIdRef = useRef<string>(activeTabId);
+  activeTabIdRef.current = activeTabId;
+
   const activeTab = useMemo(() => {
     return tabs.find((t) => t.id === activeTabId) || tabs[0];
   }, [tabs, activeTabId]);
 
-  function updateActiveTab(updater: Partial<TabState> | ((prev: TabState) => Partial<TabState>)) {
+  function updateTab(tabId: string, updater: Partial<TabState> | ((prev: TabState) => Partial<TabState>)) {
     setTabs((prevTabs) =>
       prevTabs.map((t) => {
-        if (t.id === activeTabId) {
+        if (t.id === tabId) {
           const changes = typeof updater === "function" ? updater(t) : updater;
           return { ...t, ...changes };
         }
         return t;
       })
     );
+  }
+
+  function updateActiveTab(updater: Partial<TabState> | ((prev: TabState) => Partial<TabState>)) {
+    updateTab(activeTabIdRef.current, updater);
   }
 
   function createNewTab() {
@@ -146,6 +157,8 @@ export function App() {
     presetOptions,
     presetProjectColumns,
     dynamicFilterValues,
+    dynamicFilterRows = [],
+    loadingDynamicFilters = false,
     selectedDynamicFilters,
     filterSearch,
     optionOperators,
@@ -241,7 +254,7 @@ export function App() {
   const activeDynamicFieldRef = useRef<HTMLDivElement | null>(null);
   const filterConditionsRef = useRef<HTMLDivElement | null>(null);
   const projectColumnsRef = useRef<HTMLDivElement | null>(null);
-  const dynamicFilterSeqRef = useRef<number>(0);
+  const dynamicFilterSeqMapRef = useRef<Record<string, number>>({});
 
   const totalActiveDynamicFilters = useMemo(() => {
     return Object.values(selectedDynamicFilters).reduce((acc, list) => acc + (list ? list.length : 0), 0);
@@ -371,56 +384,95 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (activePreset?.id === "afd-firewall" && query.includes("let wafBlocks") && query.includes("let accessLogs")) {
+      const healed = healCorruptedWafBlocksQuery(query);
+      if (healed !== query) {
+        const restoredQuery = updateQueryProjectColumns(healed, activePreset, presetProjectColumns);
+        setQuery(restoredQuery);
+      }
+    }
+  }, [activePreset, query, presetProjectColumns]);
+
   function togglePresetOption(opt: PresetOption) {
-    setPresetOptions((current) => {
-      const next = new Set(current);
+    updateActiveTab((t) => {
+      const next = new Set(t.presetOptions);
       const isRemoving = next.has(opt.label) || next.has(opt.clause);
+      const nextOptionValues = { ...t.optionValues };
+
       if (isRemoving) {
         next.delete(opt.label);
         next.delete(opt.clause);
+        nextOptionValues[opt.label] = "";
       } else {
         next.add(opt.label);
         next.add(opt.clause);
       }
-      setQuery((currentQuery) =>
-        updateQueryConditionOption(
-          currentQuery,
-          opt,
-          !isRemoving,
-          optionOperators[opt.label],
-          optionValues[opt.label]
-        )
+
+      const nextQuery = updateQueryConditionOption(
+        t.query,
+        opt,
+        !isRemoving,
+        t.optionOperators[opt.label],
+        isRemoving ? "" : (t.optionValues[opt.label] ?? "")
       );
-      return next;
+
+      return {
+        presetOptions: next,
+        optionValues: nextOptionValues,
+        query: nextQuery
+      };
     });
   }
 
   function selectAllPresetOptions() {
     if (!activePreset) return;
-    const allClauses = new Set(activePreset.options.map(o => o.clause));
-    setPresetOptions(allClauses);
-    setQuery((currentQuery) => selectAllPresetOptionsInQuery(currentQuery, activePreset, optionOperators, optionValues));
+    updateActiveTab((t) => {
+      const allClauses = new Set<string>();
+      activePreset.options.forEach((o) => {
+        allClauses.add(o.label);
+        allClauses.add(o.clause);
+      });
+      const nextQuery = selectAllPresetOptionsInQuery(t.query, activePreset, t.optionOperators, t.optionValues);
+      return {
+        presetOptions: allClauses,
+        query: nextQuery
+      };
+    });
   }
 
   function clearAllPresetOptions() {
     if (!activePreset) return;
-    const empty = new Set<string>();
-    setPresetOptions(empty);
-    setQuery((currentQuery) => clearAllPresetOptionsInQuery(currentQuery, activePreset, optionOperators, optionValues));
+    updateActiveTab((t) => {
+      const clearedValues: Record<string, string> = { ...t.optionValues };
+      for (const opt of activePreset.options) {
+        clearedValues[opt.label] = "";
+      }
+      const nextQuery = clearAllPresetOptionsInQuery(t.query, activePreset, t.optionOperators, t.optionValues);
+      return {
+        presetOptions: new Set<string>(),
+        optionValues: clearedValues,
+        query: nextQuery
+      };
+    });
   }
 
   function selectAllProjectColumns() {
     if (!activePreset) return;
     const allCols = new Set(activePreset.projectColumns);
-    setPresetProjectColumns(allCols);
-    setQuery((currentQuery) => updateQueryProjectColumns(currentQuery, activePreset, allCols));
+    updateActiveTab((t) => ({
+      presetProjectColumns: allCols,
+      query: updateQueryProjectColumns(t.query, activePreset, allCols)
+    }));
   }
 
   function clearAllProjectColumns() {
     if (!activePreset) return;
     const empty = new Set<string>();
-    setPresetProjectColumns(empty);
-    setQuery((currentQuery) => updateQueryProjectColumns(currentQuery, activePreset, empty));
+    updateActiveTab((t) => ({
+      presetProjectColumns: empty,
+      query: updateQueryProjectColumns(t.query, activePreset, empty)
+    }));
   }
 
   const { instance, accounts } = useMsal();
@@ -631,71 +683,145 @@ export function App() {
   }
 
   function handleOptionOperatorChange(opt: PresetOption, newOp: string) {
-    const prevOp = optionOperators[opt.label];
-    const prevVal = optionValues[opt.label];
-    const updatedOps = { ...optionOperators, [opt.label]: newOp };
-    setOptionOperators(updatedOps);
-    const updatedOptions = new Set(presetOptions);
-    updatedOptions.add(opt.label);
-    updatedOptions.add(opt.clause);
-    setPresetOptions(updatedOptions);
-    setQuery((currentQuery) =>
-      updateQueryConditionOption(
-        currentQuery,
+    updateActiveTab((t) => {
+      const prevOp = t.optionOperators[opt.label];
+      const prevVal = t.optionValues[opt.label];
+      const nextOps = { ...t.optionOperators, [opt.label]: newOp };
+      const nextOptions = new Set(t.presetOptions);
+      nextOptions.add(opt.label);
+      nextOptions.add(opt.clause);
+      const nextQuery = updateQueryConditionOption(
+        t.query,
         opt,
         true,
         newOp,
         prevVal,
         prevOp,
         prevVal
-      )
-    );
+      );
+      return {
+        optionOperators: nextOps,
+        presetOptions: nextOptions,
+        query: nextQuery
+      };
+    });
   }
 
   function handleOptionValueChange(opt: PresetOption, newVal: string) {
-    const prevOp = optionOperators[opt.label];
-    const prevVal = optionValues[opt.label];
-    const updatedVals = { ...optionValues, [opt.label]: newVal };
-    setOptionValues(updatedVals);
-    const updatedOptions = new Set(presetOptions);
-    updatedOptions.add(opt.label);
-    updatedOptions.add(opt.clause);
-    setPresetOptions(updatedOptions);
-    setQuery((currentQuery) =>
-      updateQueryConditionOption(
-        currentQuery,
+    updateActiveTab((t) => {
+      const prevOp = t.optionOperators[opt.label];
+      const prevVal = t.optionValues[opt.label];
+      const nextVals = { ...t.optionValues, [opt.label]: newVal };
+      const nextOptions = new Set(t.presetOptions);
+      nextOptions.add(opt.label);
+      nextOptions.add(opt.clause);
+      const nextQuery = updateQueryConditionOption(
+        t.query,
         opt,
         true,
         prevOp,
         newVal,
         prevOp,
         prevVal
-      )
-    );
+      );
+      return {
+        optionValues: nextVals,
+        presetOptions: nextOptions,
+        query: nextQuery
+      };
+    });
   }
 
   async function fetchDynamicFilters(
     preset: PresetQuery,
     targetWorkspaceId?: string,
-    currentSelectedFilters: Record<string, string[]> = selectedDynamicFilters
+    currentSelectedFilters: Record<string, string[]> = selectedDynamicFilters,
+    targetTabId?: string
   ) {
+    const tabId = targetTabId || activeTabIdRef.current;
     if (!preset.dynamicFilters || preset.dynamicFilters.length === 0) return;
-    
-    const targetWs = (targetWorkspaceId || workspaceId).trim();
+
+    const targetWs = (targetWorkspaceId || (tabsRef.current.find((t) => t.id === tabId)?.workspaceId) || workspaceId).trim();
     const isPlaceholderGuid = /^(11111111|22222222|33333333|44444444|00000000|your_)/i.test(targetWs);
     if (!targetWs || isPlaceholderGuid || targetWs.length < 5) {
       console.warn("Skipping dynamic filter fetch: workspace ID is empty, placeholder, or too short.");
       return;
     }
 
-    const currentSeq = ++dynamicFilterSeqRef.current;
+    const currentSeq = (dynamicFilterSeqMapRef.current[tabId] || 0) + 1;
+    dynamicFilterSeqMapRef.current[tabId] = currentSeq;
 
-    const cleanBase = preset.baseQuery
-      .split(/\n\|\s*(summarize|order|project|render)\b/i)[0]
-      .trim();
+    updateTab(tabId, { loadingDynamicFilters: true });
 
+    const cleanBase = (
+      preset.dynamicFilterBaseQuery ||
+      (preset.baseQuery.includes("let ")
+        ? preset.baseQuery
+        : preset.baseQuery.split(/\n\|\s*(summarize|order|project|render)\b/i)[0])
+    ).trim();
+
+    // 1. Primary approach: Single multi-column distinct query to fetch the relational mapping in one shot
+    const fields = preset.dynamicFilters.map((f) => f.field);
+    const combinedQuery = `${cleanBase}\n| where TimeGenerated > ago(7d)\n| distinct ${fields.join(", ")}`;
+
+    try {
+      let res;
+      try {
+        res = await runQuery({
+          query: combinedQuery,
+          timespan: "P7D",
+          workspaceId: targetWs,
+          filters: []
+        });
+      } catch {
+        res = await runQuery({
+          query: `${cleanBase}\n| distinct ${fields.join(", ")}`,
+          timespan: "P7D",
+          workspaceId: targetWs,
+          filters: []
+        });
+      }
+
+      if (dynamicFilterSeqMapRef.current[tabId] !== currentSeq) return;
+
+      const table = res?.tables?.[0];
+      const hasAllFields = table?.columns && fields.every((f) => table.columns.some((c) => c.name.toLowerCase() === f.toLowerCase()));
+      if (table && hasAllFields && table.rows && table.rows.length > 0) {
+        const colIndices: Record<string, number> = {};
+        fields.forEach((f, idx) => {
+          const foundIdx = table.columns.findIndex((c) => c.name.toLowerCase() === f.toLowerCase());
+          colIndices[f] = foundIdx !== -1 ? foundIdx : idx;
+        });
+
+        const rows: Record<string, string>[] = table.rows.map((r) => {
+          const rowObj: Record<string, string> = {};
+          fields.forEach((f) => {
+            const idx = colIndices[f];
+            rowObj[f] = idx !== -1 && r[idx] != null ? String(r[idx]) : "";
+          });
+          return rowObj;
+        }).filter((rowObj) => fields.some((f) => !!rowObj[f]));
+
+        if (rows.length > 0) {
+          const computed = computeDynamicFilterValues(preset.dynamicFilters, rows, currentSelectedFilters);
+
+          updateTab(tabId, {
+            dynamicFilterRows: rows,
+            dynamicFilterValues: computed,
+            loadingDynamicFilters: false
+          });
+          return;
+        }
+      }
+    } catch (e) {
+      console.warn("Combined multi-column dynamic filter query failed; falling back to per-field queries.", e);
+    }
+
+    if (dynamicFilterSeqMapRef.current[tabId] !== currentSeq) return;
+
+    // 2. Fallback: Query per-field respecting parent dynamic filter selections
     for (let i = 0; i < preset.dynamicFilters.length; i++) {
-      if (dynamicFilterSeqRef.current !== currentSeq) return;
+      if (dynamicFilterSeqMapRef.current[tabId] !== currentSeq) return;
       const filter = preset.dynamicFilters[i];
       try {
         let q = `${cleanBase}\n| where TimeGenerated > ago(7d)`;
@@ -737,36 +863,57 @@ export function App() {
           });
         }
 
-        if (dynamicFilterSeqRef.current !== currentSeq) return;
+        if (dynamicFilterSeqMapRef.current[tabId] !== currentSeq) return;
 
-        const rawValues = res.tables[0]?.rows.map(r => r[0] as string).filter(Boolean) || [];
+        const rawValues = res.tables?.[0]?.rows?.map((r) => r[0] as string).filter(Boolean) || [];
         const values = rawValues.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
-        setDynamicFilterValues(prev => ({ ...prev, [filter.field]: values }));
+        updateTab(tabId, (prev) => ({
+          dynamicFilterValues: {
+            ...prev.dynamicFilterValues,
+            [filter.field]: values
+          }
+        }));
       } catch (e) {
         console.error("Failed to fetch dynamic filter", filter.field, e);
       }
     }
+
+    updateTab(tabId, { loadingDynamicFilters: false });
   }
 
-  function applyPreset(preset: PresetQuery) {
-    setActivePreset(preset);
-    setPresetOptions(new Set());
-    setOptionOperators({});
-    setOptionValues({});
+  function applyPreset(preset: PresetQuery, targetTabId?: string) {
+    const tabId = targetTabId || activeTabIdRef.current;
     const initialProjects = new Set(preset.projectColumns);
-    setPresetProjectColumns(initialProjects);
-    setSelectedDynamicFilters({});
-    setDynamicFilterValues({});
-    setFilterSearch({});
-    setOpenDynamicField(null);
+    const tabObj = tabsRef.current.find((t) => t.id === tabId) || activeTab;
+    const wsId = tabObj.workspaceId;
+
+    let newQuery = "";
     if (preset.id === "custom") {
-      setQuery((currentQuery) => {
-        const matched = findMatchingPreset(currentQuery);
-        return matched.id === "custom" && currentQuery.trim() ? currentQuery : starterQuery;
-      });
+      const currentQuery = tabObj.query;
+      const matched = findMatchingPreset(currentQuery);
+      newQuery = matched.id === "custom" && currentQuery.trim() ? currentQuery : starterQuery;
     } else {
-      setQuery(generateQuery(preset, new Set(), initialProjects, {}, {}, {}));
-      fetchDynamicFilters(preset, workspaceId, {});
+      newQuery = generateQuery(preset, new Set(), initialProjects, {}, {}, {});
+    }
+
+    updateTab(tabId, {
+      activePreset: preset,
+      title: preset.name,
+      presetOptions: new Set(),
+      optionOperators: {},
+      optionValues: {},
+      presetProjectColumns: initialProjects,
+      selectedDynamicFilters: {},
+      dynamicFilterValues: {},
+      dynamicFilterRows: [],
+      loadingDynamicFilters: Boolean(preset.dynamicFilters && preset.dynamicFilters.length > 0),
+      filterSearch: {},
+      query: newQuery
+    });
+    setOpenDynamicField(null);
+
+    if (preset.id !== "custom") {
+      fetchDynamicFilters(preset, wsId, {}, tabId);
     }
   }
 
@@ -787,6 +934,8 @@ export function App() {
       presetProjectColumns: new Set(),
       selectedDynamicFilters: {},
       dynamicFilterValues: {},
+      dynamicFilterRows: [],
+      loadingDynamicFilters: false,
       filterSearch: {},
       optionOperators: {},
       optionValues: {},
@@ -800,49 +949,118 @@ export function App() {
   }
 
   function toggleDynamicFilterValue(field: string, val: string) {
-    const current = selectedDynamicFilters[field] || [];
+    const tabId = activeTabIdRef.current;
+    const tabObj = tabsRef.current.find((t) => t.id === tabId) || activeTab;
+    const current = tabObj.selectedDynamicFilters[field] || [];
     const exists = current.includes(val);
     const updated = exists ? current.filter((v) => v !== val) : [...current, val];
-    const nextFilters = { ...selectedDynamicFilters, [field]: updated };
-    setSelectedDynamicFilters(nextFilters);
+    let nextFilters = { ...tabObj.selectedDynamicFilters, [field]: updated };
     const filterObj = activeDynamicFiltersList.find((f) => f.field === field) || { field, clauseTemplate: (v: string | string[]) => formatFilterClause(field, v) };
-    setQuery((currentQuery) =>
-      updateQueryDynamicFilter(currentQuery, field, filterObj, current, updated)
-    );
-    if (activePreset && activePreset.id !== "custom") {
-      fetchDynamicFilters(activePreset, workspaceId, nextFilters);
+    let nextQuery = updateQueryDynamicFilter(tabObj.query, field, filterObj, current, updated);
+
+    let nextValues = tabObj.dynamicFilterValues;
+    if (tabObj.dynamicFilterRows && tabObj.dynamicFilterRows.length > 0 && tabObj.activePreset?.dynamicFilters) {
+      nextValues = computeDynamicFilterValues(tabObj.activePreset.dynamicFilters, tabObj.dynamicFilterRows, nextFilters);
+
+      for (const otherFilter of tabObj.activePreset.dynamicFilters) {
+        if (otherFilter.field === field) continue;
+        const curSelected = nextFilters[otherFilter.field] || [];
+        const validValues = nextValues[otherFilter.field] || [];
+        if (curSelected.length > 0 && validValues.length > 0) {
+          const pruned = curSelected.filter((v) => validValues.includes(v));
+          if (pruned.length !== curSelected.length) {
+            nextFilters = { ...nextFilters, [otherFilter.field]: pruned };
+            nextQuery = updateQueryDynamicFilter(nextQuery, otherFilter.field, otherFilter, curSelected, pruned);
+          }
+        }
+      }
+    }
+
+    updateTab(tabId, {
+      selectedDynamicFilters: nextFilters,
+      dynamicFilterValues: nextValues,
+      query: nextQuery
+    });
+
+    if (tabObj.activePreset && tabObj.activePreset.id !== "custom") {
+      if (!tabObj.dynamicFilterRows || tabObj.dynamicFilterRows.length === 0) {
+        fetchDynamicFilters(tabObj.activePreset, tabObj.workspaceId, nextFilters, tabId);
+      }
     }
   }
 
   function selectAllDynamicFilterValues(field: string, values: string[]) {
-    const current = selectedDynamicFilters[field] || [];
-    const nextFilters = { ...selectedDynamicFilters, [field]: [...values] };
-    setSelectedDynamicFilters(nextFilters);
+    const tabId = activeTabIdRef.current;
+    const tabObj = tabsRef.current.find((t) => t.id === tabId) || activeTab;
+    const current = tabObj.selectedDynamicFilters[field] || [];
+    let nextFilters = { ...tabObj.selectedDynamicFilters, [field]: [...values] };
     const filterObj = activeDynamicFiltersList.find((f) => f.field === field) || { field, clauseTemplate: (v: string | string[]) => formatFilterClause(field, v) };
-    setQuery((currentQuery) =>
-      updateQueryDynamicFilter(currentQuery, field, filterObj, current, [...values])
-    );
-    if (activePreset && activePreset.id !== "custom") {
-      fetchDynamicFilters(activePreset, workspaceId, nextFilters);
+    let nextQuery = updateQueryDynamicFilter(tabObj.query, field, filterObj, current, [...values]);
+
+    let nextValues = tabObj.dynamicFilterValues;
+    if (tabObj.dynamicFilterRows && tabObj.dynamicFilterRows.length > 0 && tabObj.activePreset?.dynamicFilters) {
+      nextValues = computeDynamicFilterValues(tabObj.activePreset.dynamicFilters, tabObj.dynamicFilterRows, nextFilters);
+
+      for (const otherFilter of tabObj.activePreset.dynamicFilters) {
+        if (otherFilter.field === field) continue;
+        const curSelected = nextFilters[otherFilter.field] || [];
+        const validValues = nextValues[otherFilter.field] || [];
+        if (curSelected.length > 0 && validValues.length > 0) {
+          const pruned = curSelected.filter((v) => validValues.includes(v));
+          if (pruned.length !== curSelected.length) {
+            nextFilters = { ...nextFilters, [otherFilter.field]: pruned };
+            nextQuery = updateQueryDynamicFilter(nextQuery, otherFilter.field, otherFilter, curSelected, pruned);
+          }
+        }
+      }
+    }
+
+    updateTab(tabId, {
+      selectedDynamicFilters: nextFilters,
+      dynamicFilterValues: nextValues,
+      query: nextQuery
+    });
+
+    if (tabObj.activePreset && tabObj.activePreset.id !== "custom") {
+      if (!tabObj.dynamicFilterRows || tabObj.dynamicFilterRows.length === 0) {
+        fetchDynamicFilters(tabObj.activePreset, tabObj.workspaceId, nextFilters, tabId);
+      }
     }
   }
 
   function clearDynamicFilterValues(field: string) {
-    const current = selectedDynamicFilters[field] || [];
-    const nextFilters = { ...selectedDynamicFilters, [field]: [] };
-    setSelectedDynamicFilters(nextFilters);
+    const tabId = activeTabIdRef.current;
+    const tabObj = tabsRef.current.find((t) => t.id === tabId) || activeTab;
+    const current = tabObj.selectedDynamicFilters[field] || [];
+    let nextFilters = { ...tabObj.selectedDynamicFilters, [field]: [] };
     const filterObj = activeDynamicFiltersList.find((f) => f.field === field) || { field, clauseTemplate: (v: string | string[]) => formatFilterClause(field, v) };
-    setQuery((currentQuery) =>
-      updateQueryDynamicFilter(currentQuery, field, filterObj, current, [])
-    );
-    if (activePreset && activePreset.id !== "custom") {
-      fetchDynamicFilters(activePreset, workspaceId, nextFilters);
+    const nextQuery = updateQueryDynamicFilter(tabObj.query, field, filterObj, current, []);
+
+    let nextValues = tabObj.dynamicFilterValues;
+    if (tabObj.dynamicFilterRows && tabObj.dynamicFilterRows.length > 0 && tabObj.activePreset?.dynamicFilters) {
+      nextValues = computeDynamicFilterValues(tabObj.activePreset.dynamicFilters, tabObj.dynamicFilterRows, nextFilters);
+    }
+
+    updateTab(tabId, {
+      selectedDynamicFilters: nextFilters,
+      dynamicFilterValues: nextValues,
+      query: nextQuery
+    });
+
+    if (tabObj.activePreset && tabObj.activePreset.id !== "custom") {
+      if (!tabObj.dynamicFilterRows || tabObj.dynamicFilterRows.length === 0) {
+        fetchDynamicFilters(tabObj.activePreset, tabObj.workspaceId, nextFilters, tabId);
+      }
     }
   }
 
   useEffect(() => {
-    if (result?.tables?.[0]) {
-      const table = result.tables[0];
+    const currentTabId = activeTab.id;
+    if (activeTab.result?.tables?.[0]) {
+      if (activeTab.activePreset && activeTab.activePreset.id !== "custom") {
+        return;
+      }
+      const table = activeTab.result.tables[0];
       const newVals: Record<string, string[]> = {};
       activeDynamicFiltersList.forEach((filter) => {
         const colIdx = table.columns.findIndex((c) => c.name.toLowerCase() === filter.field.toLowerCase());
@@ -855,45 +1073,74 @@ export function App() {
         }
       });
       if (Object.keys(newVals).length > 0) {
-        setDynamicFilterValues((prev) => ({ ...prev, ...newVals }));
+        updateTab(currentTabId, (prev) => {
+          const merged: Record<string, string[]> = { ...prev.dynamicFilterValues };
+          for (const [field, vals] of Object.entries(newVals)) {
+            const combined = Array.from(new Set([...(prev.dynamicFilterValues[field] || []), ...vals]));
+            combined.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+            merged[field] = combined;
+          }
+          return { dynamicFilterValues: merged };
+        });
       }
     }
-  }, [result, activeDynamicFiltersList]);
+  }, [activeTab.id, activeTab.result, activeDynamicFiltersList]);
 
   function toggleProjectColumn(column: string) {
-    const next = new Set(presetProjectColumns);
-    if (next.has(column)) next.delete(column);
-    else next.add(column);
-    setPresetProjectColumns(next);
-
-    if (activePreset) {
-      setQuery((currentQuery) => updateQueryProjectColumns(currentQuery, activePreset, next));
-    }
+    updateActiveTab((t) => {
+      const next = new Set(t.presetProjectColumns);
+      if (next.has(column)) next.delete(column);
+      else next.add(column);
+      return {
+        presetProjectColumns: next,
+        query: t.activePreset ? updateQueryProjectColumns(t.query, t.activePreset, next) : t.query
+      };
+    });
   }
 
-  async function handleRun(overrideMaxRows?: number | React.MouseEvent) {
-    const targetMaxRows = typeof overrideMaxRows === "number" ? overrideMaxRows : maxRows;
-    setError(null);
+  async function handleRun(overrideMaxRows?: number | React.MouseEvent, runTabId?: string) {
+    const tabId = typeof runTabId === "string" ? runTabId : activeTabIdRef.current;
+    const tabObj = tabsRef.current.find((t) => t.id === tabId) || activeTab;
+
+    const targetMaxRows = typeof overrideMaxRows === "number" ? overrideMaxRows : tabObj.maxRows;
+    updateTab(tabId, { error: null });
+
     if (!isGroupAuthorized) {
-      setError("Access Denied: Your Azure AD account is not a member of an authorized AD Security Group.");
-      setLoading(false);
+      updateTab(tabId, {
+        error: "Access Denied: Your Azure AD account is not a member of an authorized AD Security Group.",
+        loading: false
+      });
       return;
     }
-    if (isRunDisabled) {
-      setError("Please select at least 1 Dynamic Filter option to run query.");
-      setLoading(false);
+
+    const totalTabDynamicFilters = Object.values(tabObj.selectedDynamicFilters).reduce(
+      (acc, list) => acc + (list ? list.length : 0),
+      0
+    );
+    const isTabRunDisabled =
+      tabObj.activePreset && tabObj.activePreset.id !== "custom" && totalTabDynamicFilters === 0;
+
+    if (isTabRunDisabled) {
+      updateTab(tabId, {
+        error: "Please select at least 1 Dynamic Filter option to run query.",
+        loading: false
+      });
       return;
     }
+
     setHealthStatus((prev) => (prev && !prev.ok ? null : prev));
-    setLoading(true);
+    updateTab(tabId, { loading: true });
+
     try {
-      let finalTimespan = timespan;
-      if (timespan === "CUSTOM") {
-        if (customStart && customEnd) {
-          finalTimespan = `${new Date(customStart).toISOString()}/${new Date(customEnd).toISOString()}`;
+      let finalTimespan = tabObj.timespan;
+      if (tabObj.timespan === "CUSTOM") {
+        if (tabObj.customStart && tabObj.customEnd) {
+          finalTimespan = `${new Date(tabObj.customStart).toISOString()}/${new Date(tabObj.customEnd).toISOString()}`;
         } else {
-          setError("Please select both custom start and end date/time before running query.");
-          setLoading(false);
+          updateTab(tabId, {
+            error: "Please select both custom start and end date/time before running query.",
+            loading: false
+          });
           return;
         }
       }
@@ -907,7 +1154,7 @@ export function App() {
         token = authRes?.accessToken || authRes?.idToken;
       }
 
-      const activeCode = query
+      const activeCode = tabObj.query
         .split("\n")
         .map((line) => {
           const commentIdx = line.indexOf("//");
@@ -917,33 +1164,29 @@ export function App() {
       const projectMatches = [...activeCode.matchAll(/\|\s*project\s+([^|]+)/gi)];
       if (projectMatches.length > 0) {
         const lastProjectClause = projectMatches[projectMatches.length - 1][1].trim();
-        const projectedNames = lastProjectClause
-          .split(",")
-          .map((item) => {
-            const parts = item.trim().split("=");
-            return parts[0].trim();
-          })
-          .filter(Boolean);
+        const projectedNames = parseProjectedColumnNames(lastProjectClause);
         if (projectedNames.length > 0) {
-          setPresetProjectColumns(new Set(projectedNames));
+          updateTab(tabId, { presetProjectColumns: new Set(projectedNames) });
         }
       }
 
       const response = await runQuery({
-        query,
+        query: tabObj.query,
         timespan: finalTimespan,
-        workspaceId: workspaceId.trim() || undefined,
+        workspaceId: tabObj.workspaceId.trim() || undefined,
         filters: [],
         maxRows: targetMaxRows,
         token
       });
-      setResult(response);
+
+      updateTab(tabId, { result: response, loading: false });
       setHealthStatus({ ok: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to run query.");
+      updateTab(tabId, {
+        error: err instanceof Error ? err.message : "Unable to run query.",
+        loading: false
+      });
       refreshBackendHealth();
-    } finally {
-      setLoading(false);
     }
   }
 
@@ -1509,6 +1752,7 @@ export function App() {
           </div>
 
           <DynamicFiltersBar
+            key={`dynamic-filters-${activeTabId}`}
             dynamicFilters={activeDynamicFiltersList}
             dynamicFilterValues={dynamicFilterValues}
             selectedDynamicFilters={selectedDynamicFilters}
@@ -1522,6 +1766,7 @@ export function App() {
             onClearAll={(field) => clearDynamicFilterValues(field)}
             onToggleValue={(field, val) => toggleDynamicFilterValue(field, val)}
             isMandatory={Boolean(activePreset && activePreset.id !== "custom")}
+            loadingFilters={Boolean(loadingDynamicFilters)}
           />
 
           {activePreset && activePreset.id !== "custom" && (activePreset.options.length > 0 || activePreset.projectColumns.length > 0) && (
@@ -1557,6 +1802,7 @@ export function App() {
           )}
 
           <KqlCodeEditor
+            key={`editor-${activeTabId}`}
             query={query}
             onChange={handleQueryChange}
             onRun={handleRun}
@@ -1620,7 +1866,7 @@ export function App() {
         {loading ? <div className="empty-results">Query is running...</div> : null}
         {result?.tables.map((table) => (
           <ResultTable
-            key={`${workspaceId}-${table.name}`}
+            key={`${activeTabId}-${workspaceId}-${table.name}`}
             table={table}
             query={query}
             presetProjectColumns={presetProjectColumns}

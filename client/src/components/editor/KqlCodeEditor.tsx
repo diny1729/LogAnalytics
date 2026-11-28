@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Play } from "lucide-react";
 import type { PresetQuery } from "../../types";
 import { BASE_KQL_SUGGESTIONS } from "../../constants/kql";
 import { validateKql } from "../../utils/kqlUtils";
+import { parseProjectedColumnNames } from "../../utils/filterUtils";
 
 export interface KqlCodeEditorProps {
   query: string;
@@ -123,8 +124,7 @@ export function KqlCodeEditor({
     const projectMatches = [...activeCode.matchAll(/\|\s*project\s+([^|]+)/gi)];
     projectMatches.forEach((m) => {
       if (m && m[1]) {
-        m[1].split(",").forEach((col) => {
-          const name = (col ?? "").trim().split("=")[0]?.trim();
+        parseProjectedColumnNames(m[1]).forEach((name) => {
           if (name) set.add(name);
         });
       }
@@ -200,17 +200,17 @@ export function KqlCodeEditor({
       );
     } else if (operator === "in" || operator === "!in" || operator === "in~" || operator === "!in~") {
       list.push(
-        { label: "( 502,403,404,504 )", detail: "HTTP Error status codes set", type: "keyword" },
-        { label: "( 200,201,204 )", detail: "HTTP Success status codes set", type: "keyword" },
-        { label: "( '400','500' )", detail: "String status codes set", type: "keyword" },
-        { label: "( 400,401,403,404,500,502,503,504 )", detail: "Comprehensive HTTP error codes set", type: "keyword" }
+        { label: "(502, 403, 404, 504)", detail: "HTTP Error status codes set", type: "keyword" },
+        { label: "(200, 201, 204)", detail: "HTTP Success status codes set", type: "keyword" },
+        { label: "('400', '500')", detail: "String status codes set", type: "keyword" },
+        { label: "(400, 401, 403, 404, 500, 502, 503, 504)", detail: "Comprehensive HTTP error codes set", type: "keyword" }
       );
       if (targetCol && dynamicFilterValues && dynamicFilterValues[targetCol]) {
         const topVals = (dynamicFilterValues[targetCol] || []).filter(v => v !== undefined && v !== null).slice(0, 5);
         if (topVals.length > 0) {
           const formatted = topVals.map(v => /^\d+$/.test(String(v)) ? String(v) : `"${v}"`).join(", ");
           list.push({
-            label: `( ${formatted} )`,
+            label: `(${formatted})`,
             detail: `Distinct values set for ${targetCol}`,
             type: "keyword"
           });
@@ -218,8 +218,8 @@ export function KqlCodeEditor({
       }
     } else if (operator === "has" || operator === "!has" || operator === "has_any" || operator === "has_all") {
       list.push(
-        { label: "('400','500')", detail: "HTTP status terms set ('400','500')", type: "keyword" },
-        { label: "( 502,403,404,504 )", detail: "HTTP status code set", type: "keyword" },
+        { label: "('400', '500')", detail: "HTTP status terms set ('400', '500')", type: "keyword" },
+        { label: "(502, 403, 404, 504)", detail: "HTTP status code set", type: "keyword" },
         { label: "'400'", detail: "Term '400'", type: "keyword" },
         { label: "'500'", detail: "Term '500'", type: "keyword" },
         { label: "'502'", detail: "Term '502'", type: "keyword" },
@@ -253,10 +253,10 @@ export function KqlCodeEditor({
         { label: "==", detail: `Equals condition for ${colName}`, type: "operator" as const },
         { label: "!=", detail: `Not equals condition for ${colName}`, type: "operator" as const },
         { label: `between (400 .. 599)`, detail: `Range filter between (400 .. 599) for ${colName}`, type: "operator" as const },
-        { label: `!in ( 502,403,404,504 )`, detail: `Exclude set !in (502, 403, 404, 504) for ${colName}`, type: "operator" as const },
-        { label: `in ( 502,403,404,504 )`, detail: `Filter set in (502, 403, 404, 504) for ${colName}`, type: "operator" as const },
-        { label: `has ('400','500')`, detail: `Filter terms has ('400','500') for ${colName}`, type: "operator" as const },
-        { label: `!has ('400','500')`, detail: `Exclude terms !has ('400','500') for ${colName}`, type: "operator" as const },
+        { label: `!in (502, 403, 404, 504)`, detail: `Exclude set !in (502, 403, 404, 504) for ${colName}`, type: "operator" as const },
+        { label: `in (502, 403, 404, 504)`, detail: `Filter set in (502, 403, 404, 504) for ${colName}`, type: "operator" as const },
+        { label: `has ('400', '500')`, detail: `Filter terms has ('400', '500') for ${colName}`, type: "operator" as const },
+        { label: `!has ('400', '500')`, detail: `Exclude terms !has ('400', '500') for ${colName}`, type: "operator" as const },
         { label: "between", detail: `Range condition for ${colName}`, type: "operator" as const },
         { label: "in", detail: `In set condition for ${colName}`, type: "operator" as const },
         { label: "!in", detail: `Not in set condition for ${colName}`, type: "operator" as const },
@@ -346,18 +346,64 @@ export function KqlCodeEditor({
     setShowSuggestions(false);
   }
 
-  function handleSelectSuggestion(suggestion: { label: string }) {
+  function handleSelectSuggestion(suggestion: { label: string; type?: string }) {
     const insertion = suggestion.label;
-    const before = query.slice(0, prefixStart);
-    const after = query.slice(cursorPos);
-    const updated = before + insertion + " " + after;
+    const rawBefore = query.slice(0, prefixStart);
+    const rawAfter = query.slice(cursorPos);
+
+    // Normalize multiple horizontal spaces before cursor into a single space (preserving leading indentation)
+    const before = rawBefore.replace(/([^\s])[ \t]{2,}$/, "$1 ");
+
+    // Determine if space is needed before insertion
+    const needsSpaceBefore = before.length > 0 && !/[ \t\r\n]$/.test(before) && !/[|(\[]$/.test(before);
+
+    // Determine if insertion is a complete value, literal, or expression that should NOT have a trailing space
+    const isCompleteValue =
+      suggestion.type === "function" ||
+      suggestion.type === "keyword" ||
+      insertion.endsWith(")") ||
+      insertion.endsWith('"') ||
+      insertion.endsWith("'") ||
+      /^(true|false|null)$/i.test(insertion);
+
+    // Check what immediately follows the insertion
+    const startsWithNewline = /^\r?\n/.test(rawAfter);
+    const startsWithHorizontalSpace = /^[ \t]/.test(rawAfter);
+
+    let spaceAfter = "";
+    let cleanAfter = rawAfter;
+
+    if (startsWithNewline) {
+      // If the following text is on a new line, NEVER consume or replace the newline!
+      // For commands/operators (like 'where', 'project', '==', 'contains'), add a space so user can type on current line
+      // For complete values/functions (like 'ago(24h)', 'true', '400 .. 599'), do NOT add trailing space before newline
+      spaceAfter = isCompleteValue ? "" : " ";
+      cleanAfter = rawAfter; // Preserves newline exactly!
+    } else if (startsWithHorizontalSpace) {
+      // If following text starts with horizontal space on the same line:
+      // Normalize any consecutive horizontal spaces, but do not add another space
+      spaceAfter = "";
+      cleanAfter = rawAfter.replace(/^[ \t]+/, " ");
+    } else {
+      // Following text is non-whitespace (or empty string at EOF)
+      if (rawAfter.length === 0) {
+        // At the very end of the file: only add space if it's an operator/command, not a complete value
+        spaceAfter = isCompleteValue ? "" : " ";
+      } else {
+        // Before another token on the same line: add space if needed
+        spaceAfter = isCompleteValue ? "" : " ";
+      }
+    }
+
+    const spaceBefore = needsSpaceBefore ? " " : "";
+    const updated = before + spaceBefore + insertion + spaceAfter + cleanAfter;
     onChange(updated);
     setShowSuggestions(false);
 
     setTimeout(() => {
       if (textareaRef.current) {
         textareaRef.current.focus();
-        const newPos = prefixStart + insertion.length + 1;
+        const newPos = before.length + spaceBefore.length + insertion.length + spaceAfter.length;
         textareaRef.current.setSelectionRange(newPos, newPos);
       }
     }, 0);

@@ -21,7 +21,8 @@ export function ProjectColumnsDropdown({
   onSelectAll,
   onClearAll
 }: ProjectColumnsDropdownProps) {
-  const [dropdownSearch, setDropdownSearch] = useState("");
+    const [dropdownSearch, setDropdownSearch] = useState("");
+  const selectedCount = activePreset.projectColumns.filter((col) => presetProjectColumns.has(col)).length;
 
   return (
     <div style={{ position: "relative" }}>
@@ -34,8 +35,8 @@ export function ProjectColumnsDropdown({
           setDropdownSearch("");
         }}
         style={{
-          background: presetProjectColumns.size > 0 ? "rgba(111, 123, 96, 0.18)" : "var(--glass-surface)",
-          border: `1px solid ${presetProjectColumns.size > 0 ? "var(--color-accent-action)" : "var(--glass-border)"}`,
+          background: selectedCount > 0 ? "rgba(111, 123, 96, 0.18)" : "var(--glass-surface)",
+          border: `1px solid ${selectedCount > 0 ? "var(--color-accent-action)" : "var(--glass-border)"}`,
           color: "var(--color-text-primary)",
           padding: "8px 14px",
           borderRadius: "8px",
@@ -49,7 +50,7 @@ export function ProjectColumnsDropdown({
         }}
       >
         <Columns3 size={15} color="#6F7B60" />
-        <span>Project Columns ({presetProjectColumns.size} / {activePreset.projectColumns.length})</span>
+        <span>Project Columns ({selectedCount} / {activePreset.projectColumns.length})</span>
         {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
       </button>
 

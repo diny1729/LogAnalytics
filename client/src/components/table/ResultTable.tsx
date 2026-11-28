@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -11,9 +12,11 @@ import {
   Search,
   SlidersHorizontal
 } from "lucide-react";
-import type { PresetQuery, QueryTable, FilterOperator } from "../../types";
+import type { PresetQuery, QueryTable, FilterOperator, ValueTypeFilter } from "../../types";
 import { formatCell, toCsv } from "../../utils/formatUtils";
-import { getRelatedColumns, evaluateFilterCondition, matchesValueOperator } from "../../utils/filterUtils";
+import { getRelatedColumns } from "../../utils/filterUtils";
+import { ColumnValuesFlyout } from "./ColumnValuesFlyout";
+import { CellContextMenu, type CellContextMenuState } from "./CellContextMenu";
 
 export interface ResultTableProps {
   table: QueryTable;
@@ -97,6 +100,15 @@ export function ResultTable({
   const [sortDirection, setSortDirection] = useState<"asc" | "desc" | null>(null);
   const [useLocalTime, setUseLocalTime] = useState(true);
   const [page, setPage] = useState(0);
+  const tableBodyRef = useRef<HTMLDivElement | null>(null);
+  const summaryTableBodyRef = useRef<HTMLDivElement | null>(null);
+
+  // Scroll table body to top whenever page changes so new page rows start at row 1
+  useEffect(() => {
+    if (tableBodyRef.current) {
+      tableBodyRef.current.scrollTop = 0;
+    }
+  }, [page]);
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
   const [resizingCol, setResizingCol] = useState<{ name: string; startX: number; startWidth: number } | null>(null);
   const [draggedColumn, setDraggedColumn] = useState<string | null>(null);
@@ -247,13 +259,116 @@ export function ResultTable({
 
   // Output Value Filters State
   const [selectedValueFilters, setSelectedValueFilters] = useState<Record<string, Set<string>>>({});
+  const [excludedValueFilters, setExcludedValueFilters] = useState<Record<string, Set<string>>>({});
+  const [contextMenu, setContextMenu] = useState<CellContextMenuState | null>(null);
+  const [copyToast, setCopyToast] = useState<string | null>(null);
+  const copyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  async function copyTextToClipboard(text: string, label: string) {
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
+    setCopyToast(copied ? label : "Unable to copy to clipboard");
+    copyToastTimerRef.current = setTimeout(() => setCopyToast(null), 2200);
+  }
   const [hoveredColumn, setHoveredColumn] = useState<string | null>(null);
-  const [flyoutSearch, setFlyoutSearch] = useState("");
+  const [valueFilterColSearch, setValueFilterColSearch] = useState("");
+  const [valueFilterSearchMap, setValueFilterSearchMap] = useState<Record<string, string>>({});
+  const [valueFilterTypes, setValueFilterTypes] = useState<Record<string, ValueTypeFilter>>({});
   const [isValueFilterOpen, setIsValueFilterOpen] = useState(false);
   const valueFilterRef = useRef<HTMLDivElement | null>(null);
 
-  // Column filter operators state: ==, !=, contains, !contains, <, <=, >, >=
+  // Column flyout search operators state: contains, ==, startswith, endswith, !contains, !=, <, <=, >, >=
   const [columnFilterOperators, setColumnFilterOperators] = useState<Record<string, FilterOperator>>({});
+
+  // Hover dwell debounce (160ms) to prevent accidental column switching when moving cursor up/down or diagonally to flyout
+  const isTestEnv =
+    (typeof (globalThis as any).process !== "undefined" && (globalThis as any).process?.env?.NODE_ENV === "test") ||
+    import.meta.env?.MODE === "test";
+  const HOVER_DELAY_MS = isTestEnv ? 0 : 160;
+  const valueFilterHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const summaryHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleValueFilterColumnHover = (colName: string) => {
+    if (valueFilterHoverTimerRef.current) {
+      clearTimeout(valueFilterHoverTimerRef.current);
+    }
+    if (HOVER_DELAY_MS === 0) {
+      setHoveredColumn(colName);
+      return;
+    }
+    valueFilterHoverTimerRef.current = setTimeout(() => {
+      setHoveredColumn(colName);
+    }, HOVER_DELAY_MS);
+  };
+
+  const handleValueFilterColumnClick = (colName: string) => {
+    if (valueFilterHoverTimerRef.current) {
+      clearTimeout(valueFilterHoverTimerRef.current);
+    }
+    setHoveredColumn(colName);
+  };
+
+  const cancelValueFilterHoverTimer = () => {
+    if (valueFilterHoverTimerRef.current) {
+      clearTimeout(valueFilterHoverTimerRef.current);
+    }
+  };
+
+  const handleSummaryColumnHover = (colName: string) => {
+    if (summaryHoverTimerRef.current) {
+      clearTimeout(summaryHoverTimerRef.current);
+    }
+    if (HOVER_DELAY_MS === 0) {
+      setSummaryHoveredCol(colName);
+      return;
+    }
+    summaryHoverTimerRef.current = setTimeout(() => {
+      setSummaryHoveredCol(colName);
+    }, HOVER_DELAY_MS);
+  };
+
+  const handleSummaryColumnClick = (colName: string) => {
+    if (summaryHoverTimerRef.current) {
+      clearTimeout(summaryHoverTimerRef.current);
+    }
+    setSummaryHoveredCol(colName);
+  };
+
+  const cancelSummaryHoverTimer = () => {
+    if (summaryHoverTimerRef.current) {
+      clearTimeout(summaryHoverTimerRef.current);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (valueFilterHoverTimerRef.current) clearTimeout(valueFilterHoverTimerRef.current);
+      if (summaryHoverTimerRef.current) clearTimeout(summaryHoverTimerRef.current);
+    };
+  }, []);
 
   // Summary table states
   const [summaryScope, setSummaryScope] = useState<"filtered" | "all">("filtered");
@@ -266,12 +381,22 @@ export function ResultTable({
   const [summarySortDirection, setSummarySortDirection] = useState<"asc" | "desc" | null>(null);
   const [isSummaryDropdownOpen, setIsSummaryDropdownOpen] = useState(false);
   const [summaryHoveredCol, setSummaryHoveredCol] = useState<string | null>(null);
+  const [summaryColSearch, setSummaryColSearch] = useState("");
+  const [summaryValueSearchMap, setSummaryValueSearchMap] = useState<Record<string, string>>({});
+  const [summaryValueOperatorMap, setSummaryValueOperatorMap] = useState<Record<string, FilterOperator>>({});
+  const [summaryValueTypeMap, setSummaryValueTypeMap] = useState<Record<string, ValueTypeFilter>>({});
   const summaryDropdownRef = useRef<HTMLDivElement | null>(null);
 
   // Summary table column width & resizing states
   const [summaryColumnWidths, setSummaryColumnWidths] = useState<Record<string, number>>({});
   const [summaryResizingCol, setSummaryResizingCol] = useState<{ name: string; startX: number; startWidth: number } | null>(null);
   const [summaryPage, setSummaryPage] = useState<number>(0);
+
+  useEffect(() => {
+    if (summaryTableBodyRef.current) {
+      summaryTableBodyRef.current.scrollTop = 0;
+    }
+  }, [summaryPage]);
   const [summaryPageSize, setSummaryPageSize] = useState<number>(50);
   const [summaryWrappedCols, setSummaryWrappedCols] = useState<Set<string>>(new Set());
 
@@ -418,11 +543,20 @@ export function ResultTable({
       prevWsIdRef.current = workspaceId;
       setSearch("");
       setSelectedValueFilters({});
+      setExcludedValueFilters({});
+      setContextMenu(null);
+      setValueFilterColSearch("");
+      setValueFilterSearchMap({});
       setColumnFilterOperators({});
+      setValueFilterTypes({});
       setSummarySelectedColumns(new Set());
       setSummarySelectedSubValues({});
       setDraftSummaryColumns(new Set());
       setDraftSummarySubValues({});
+      setSummaryColSearch("");
+      setSummaryValueSearchMap({});
+      setSummaryValueOperatorMap({});
+      setSummaryValueTypeMap({});
       setSummarySortColumn(null);
       setSummarySortDirection(null);
       setSummaryScope("filtered");
@@ -442,8 +576,21 @@ export function ResultTable({
         }
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setIsValueFilterOpen(false);
+        if (isSummaryDropdownOpenRef.current) {
+          commitSummaryDraft();
+          setIsSummaryDropdownOpen(false);
+        }
+      }
+    }
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, []);
 
   const uniqueColumnValues = useMemo(() => {
@@ -464,24 +611,29 @@ export function ResultTable({
   }, [table.columns, table.rows]);
 
   const activeValueFiltersCount = useMemo(() => {
-    return Object.values(selectedValueFilters).reduce((acc, set) => acc + (set ? set.size : 0), 0);
-  }, [selectedValueFilters]);
+    const inc = Object.values(selectedValueFilters).reduce((acc, set) => acc + (set ? set.size : 0), 0);
+    const exc = Object.values(excludedValueFilters).reduce((acc, set) => acc + (set ? set.size : 0), 0);
+    return inc + exc;
+  }, [selectedValueFilters, excludedValueFilters]);
 
   const rows = useMemo(() => {
     let filtered = table.rows;
 
-    table.columns.forEach((col) => {
-      const colName = col.name;
-      const colIdx = table.columns.findIndex((c) => c.name === colName);
-      if (colIdx < 0) return;
-
-      const selectedSet = selectedValueFilters[colName];
-      const op = columnFilterOperators[colName] || "==";
-
+    table.columns.forEach((col, colIdx) => {
+      const selectedSet = selectedValueFilters[col.name];
       if (selectedSet && selectedSet.size > 0) {
         filtered = filtered.filter((row) => {
           const rawVal = row[colIdx];
-          return evaluateFilterCondition(rawVal, selectedSet, op);
+          const strVal = rawVal === null || rawVal === undefined ? "" : String(rawVal);
+          return selectedSet.has(strVal);
+        });
+      }
+      const excludedSet = excludedValueFilters[col.name];
+      if (excludedSet && excludedSet.size > 0) {
+        filtered = filtered.filter((row) => {
+          const rawVal = row[colIdx];
+          const strVal = rawVal === null || rawVal === undefined ? "" : String(rawVal);
+          return !excludedSet.has(strVal);
         });
       }
     });
@@ -525,7 +677,7 @@ export function ResultTable({
       const comparison = strA.localeCompare(strB, undefined, { numeric: true, sensitivity: "base" });
       return sortDirection === "asc" ? comparison : -comparison;
     });
-  }, [search, selectedValueFilters, columnFilterOperators, sortColumnName, sortDirection, table.rows, table.columns]);
+  }, [search, selectedValueFilters, excludedValueFilters, sortColumnName, sortDirection, table.rows, table.columns]);
 
   const selectedColsList = useMemo(() => {
     return Array.from(summarySelectedColumns);
@@ -776,7 +928,6 @@ export function ResultTable({
                 e.stopPropagation();
                 setIsValueFilterOpen(!isValueFilterOpen);
                 setHoveredColumn(null);
-                setFlyoutSearch("");
               }}
               style={{
                 width: "auto",
@@ -799,180 +950,124 @@ export function ResultTable({
               <div className="cascading-menu-container left-aligned" onClick={(e) => e.stopPropagation()}>
                 <div className="cascading-menu-left">
                   <div className="cascading-menu-title">
-                    <span>Columns</span>
+                    <span>Columns ({table.columns.length})</span>
                     {activeValueFiltersCount > 0 && (
                       <button
                         type="button"
                         className="clear-all-link"
-                        onClick={() => setSelectedValueFilters({})}
+                        onClick={() => {
+                          setSelectedValueFilters({});
+                          setExcludedValueFilters({});
+                          setPage(0);
+                        }}
                       >
                         Reset All
                       </button>
                     )}
                   </div>
-                  <div className="cascading-column-list">
-                    {table.columns.map((col) => {
-                      const count = selectedValueFilters[col.name]?.size || 0;
-                      const isHovered = hoveredColumn === col.name;
+                  <div className="cascading-col-search">
+                    <Search size={12} className="search-icon" />
+                    <input
+                      id="value-filter-col-search"
+                      name="valueFilterColSearch"
+                      aria-label="Search filter columns"
+                      type="text"
+                      placeholder="Search columns..."
+                      value={valueFilterColSearch}
+                      onChange={(e) => setValueFilterColSearch(e.target.value)}
+                    />
+                    {valueFilterColSearch && (
+                      <button
+                        type="button"
+                        className="clear-btn"
+                        aria-label="Clear column search"
+                        onClick={() => setValueFilterColSearch("")}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  <div className="cascading-column-list" onMouseLeave={cancelValueFilterHoverTimer}>
+                    {table.columns
+                      .filter((col) =>
+                        !valueFilterColSearch.trim() ||
+                        col.name.toLowerCase().includes(valueFilterColSearch.trim().toLowerCase())
+                      )
+                      .map((col) => {
+                        const count = selectedValueFilters[col.name]?.size || 0;
+                        const isHovered = hoveredColumn === col.name;
 
-                      return (
-                        <div
-                          key={col.name}
-                          className={`cascading-column-item ${isHovered ? "is-hovered" : ""} ${count > 0 ? "has-active" : ""}`}
-                          onMouseEnter={() => {
-                            if (hoveredColumn !== col.name) {
-                              setHoveredColumn(col.name);
-                              setFlyoutSearch("");
-                            }
-                          }}
-                        >
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px", overflow: "hidden" }}>
-                            <span className="col-name" title={col.name}>{col.name}</span>
-                            {count > 0 && <span className="active-badge">{count}</span>}
+                        return (
+                          <div
+                            key={col.name}
+                            className={`cascading-column-item ${isHovered ? "is-hovered" : ""} ${count > 0 ? "has-active" : ""}`}
+                            onMouseEnter={() => handleValueFilterColumnHover(col.name)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleValueFilterColumnClick(col.name);
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", overflow: "hidden" }}>
+                              <span className="col-name" title={col.name}>{col.name}</span>
+                              {count > 0 && <span className="active-badge">{count}</span>}
+                            </div>
+                            <ChevronRight size={14} className="arrow-icon" />
                           </div>
-                          <ChevronRight size={14} className="arrow-icon" />
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
                   </div>
                 </div>
 
                 {hoveredColumn && (
-                  <div className="cascading-menu-right">
-                    <div className="flyout-header" style={{ flexDirection: "column", gap: "8px", alignItems: "flex-start" }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-                        <span className="flyout-title" title={hoveredColumn}>{hoveredColumn}</span>
-                        <div className="flyout-actions">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const currentOp = columnFilterOperators[hoveredColumn] || "==";
-                              const visibleValues = (uniqueColumnValues[hoveredColumn] || []).filter(
-                                (val) => matchesValueOperator(val, currentOp, flyoutSearch)
-                              );
-                              setSelectedValueFilters((prev) => {
-                                const nextSet = new Set(prev[hoveredColumn] || []);
-                                visibleValues.forEach((v) => nextSet.add(v));
-                                return { ...prev, [hoveredColumn]: nextSet };
-                              });
-                            }}
-                          >
-                            Select All
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedValueFilters((prev) => ({
-                                ...prev,
-                                [hoveredColumn]: new Set()
-                              }));
-                            }}
-                          >
-                            Deselect All
-                          </button>
-                        </div>
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", width: "100%", minWidth: 0, boxSizing: "border-box" }}>
-                        <span style={{ fontSize: "11px", color: "#94a3b8", fontWeight: 600, flexShrink: 0 }}>Operator:</span>
-                        <select
-                          id={`col-filter-op-${hoveredColumn}`}
-                          name={`colFilterOp_${hoveredColumn}`}
-                          value={columnFilterOperators[hoveredColumn] || "=="}
-                          onChange={(e) => {
-                            const newOp = e.target.value as FilterOperator;
-                            setColumnFilterOperators((prev) => ({ ...prev, [hoveredColumn]: newOp }));
-                          }}
-                          style={{
-                            background: "rgba(4, 20, 28, 0.95)",
-                            border: "1px solid rgba(16, 185, 129, 0.4)",
-                            borderRadius: "4px",
-                            color: "#34d399",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            padding: "3px 6px",
-                            outline: "none",
-                            cursor: "pointer",
-                            flex: 1,
-                            minWidth: 0,
-                            maxWidth: "100%",
-                            boxSizing: "border-box",
-                            textOverflow: "ellipsis"
-                          }}
-                        >
-                          <option value="==">== (Equals)</option>
-                          <option value="!=">!= (Not Equals)</option>
-                          <option value="contains">contains (Contains)</option>
-                          <option value="!contains">!contains (Does Not Contain)</option>
-                          <option value="<">&lt; (Less Than)</option>
-                          <option value="<=">&lt;= (Less Than or Equal To)</option>
-                          <option value=">">&gt; (Greater Than)</option>
-                          <option value=">=">&gt;= (Greater Than or Equal To)</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="flyout-search">
-                      <Search size={13} className="search-icon" />
-                      <input
-                        id={`flyout-search-${hoveredColumn}`}
-                        name={`flyoutSearch_${hoveredColumn}`}
-                        type="text"
-                        placeholder={`Filter ${hoveredColumn} values...`}
-                        value={flyoutSearch}
-                        onChange={(e) => setFlyoutSearch(e.target.value)}
-                      />
-                      {flyoutSearch && (
-                        <button
-                          type="button"
-                          className="clear-btn"
-                          onClick={() => setFlyoutSearch("")}
-                        >
-                          ✕
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flyout-values-list">
-                      {(uniqueColumnValues[hoveredColumn] || [])
-                        .filter((val) => {
-                          const currentOp = columnFilterOperators[hoveredColumn] || "==";
-                          return matchesValueOperator(val, currentOp, flyoutSearch);
-                        })
-                        .map((val, idx) => {
-                          const currentSet = selectedValueFilters[hoveredColumn] || new Set();
-                          const isChecked = currentSet.has(val);
-
-                          return (
-                            <div
-                              key={val}
-                              className={`flyout-value-item ${isChecked ? "is-selected" : ""}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedValueFilters((prev) => {
-                                  const nextSet = new Set(prev[hoveredColumn] || []);
-                                  if (nextSet.has(val)) nextSet.delete(val);
-                                  else nextSet.add(val);
-                                  return { ...prev, [hoveredColumn]: nextSet };
-                                });
-                              }}
-                            >
-                              <input
-                                id={`flyout-val-${hoveredColumn}-${idx}`}
-                                name={`flyoutVal_${hoveredColumn}`}
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => {}}
-                              />
-                              <span title={val}>{val}</span>
-                            </div>
-                          );
-                        })}
-                      {(uniqueColumnValues[hoveredColumn] || []).length === 0 && (
-                        <div className="empty-flyout">No values found</div>
-                      )}
-                    </div>
-                  </div>
+                  <ColumnValuesFlyout
+                    columnName={hoveredColumn}
+                    allValues={uniqueColumnValues[hoveredColumn] || []}
+                    selectedValues={selectedValueFilters[hoveredColumn] || new Set()}
+                    search={valueFilterSearchMap[hoveredColumn] || ""}
+                    operator={columnFilterOperators[hoveredColumn] || "contains"}
+                    valueType={valueFilterTypes[hoveredColumn] || "all"}
+                    includeComparisonOperators
+                    idPrefix="flyout"
+                    onMouseEnter={cancelValueFilterHoverTimer}
+                    onSearchChange={(val) =>
+                      setValueFilterSearchMap((prev) => ({ ...prev, [hoveredColumn]: val }))
+                    }
+                    onOperatorChange={(op) =>
+                      setColumnFilterOperators((prev) => ({ ...prev, [hoveredColumn]: op }))
+                    }
+                    onValueTypeChange={(vt) =>
+                      setValueFilterTypes((prev) => ({ ...prev, [hoveredColumn]: vt }))
+                    }
+                    onSelectAll={(visibleValues) => {
+                      setSelectedValueFilters((prev) => {
+                        const nextSet = new Set(prev[hoveredColumn] || []);
+                        visibleValues.forEach((v) => nextSet.add(v));
+                        return { ...prev, [hoveredColumn]: nextSet };
+                      });
+                      setPage(0);
+                    }}
+                    onDeselectAll={() => {
+                      setSelectedValueFilters((prev) => ({
+                        ...prev,
+                        [hoveredColumn]: new Set()
+                      }));
+                      setPage(0);
+                    }}
+                    onToggleValue={(val) => {
+                      setSelectedValueFilters((prev) => {
+                        const nextSet = new Set(prev[hoveredColumn] || []);
+                        if (nextSet.has(val)) nextSet.delete(val);
+                        else nextSet.add(val);
+                        return { ...prev, [hoveredColumn]: nextSet };
+                      });
+                      setPage(0);
+                    }}
+                    onResetFilters={() => {
+                      setValueFilterSearchMap((prev) => ({ ...prev, [hoveredColumn]: "" }));
+                      setColumnFilterOperators((prev) => ({ ...prev, [hoveredColumn]: "contains" }));
+                      setValueFilterTypes((prev) => ({ ...prev, [hoveredColumn]: "all" }));
+                    }}
+                  />
                 )}
               </div>
             )}
@@ -1057,7 +1152,7 @@ export function ResultTable({
       </details>
 
       <div className="table-container-outer">
-        <div className="table-body-wrap">
+        <div className="table-body-wrap" ref={tableBodyRef}>
           <table style={{ width: "max-content", minWidth: "100%" }}>
             <thead>
               <tr>
@@ -1134,9 +1229,32 @@ export function ResultTable({
                         const isCellWrapped = globalWrapText || isColWrapped || isRowWrapped;
                         const formattedText = formatCell(cellVal, useLocalTime);
 
+                        const rawStr = cellVal === null || cellVal === undefined ? "" : String(cellVal);
+
                         return (
                           <td
                             key={colName}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const rowJson: Record<string, unknown> = {};
+                              table.columns.forEach((c, idx) => {
+                                rowJson[c.name] = formatCell(row[idx], useLocalTime);
+                              });
+                              setContextMenu({
+                                x: e.clientX,
+                                y: e.clientY,
+                                tableKind: "primary",
+                                colName,
+                                displayValue: formattedText,
+                                rawValue: rawStr,
+                                rowIndex,
+                                rowJson,
+                                filterColName: colName,
+                                filterValue: rawStr,
+                                isWrapped: isCellWrapped
+                              });
+                            }}
                             style={{
                               width: `${width}px`,
                               minWidth: `${width}px`,
@@ -1164,7 +1282,12 @@ export function ResultTable({
       <div className="pager">
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           <button
-            onClick={() => setPage(0)}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              (e.currentTarget as HTMLButtonElement)?.blur();
+              setPage(0);
+            }}
             disabled={page === 0}
             title={page === 0 ? "Already on first page" : "Go to first page"}
             style={{ padding: "6px 10px", fontSize: "12px" }}
@@ -1172,7 +1295,12 @@ export function ResultTable({
             First
           </button>
           <button
-            onClick={() => setPage((current) => Math.max(0, current - 1))}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              (e.currentTarget as HTMLButtonElement)?.blur();
+              setPage((current) => Math.max(0, current - 1));
+            }}
             disabled={page === 0}
             title={page === 0 ? "No previous page" : "Go to previous page"}
             style={{ padding: "6px 12px", fontSize: "12px" }}
@@ -1195,7 +1323,11 @@ export function ResultTable({
                 <button
                   key={`page-${p}`}
                   type="button"
-                  onClick={() => setPage((p as number) - 1)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement)?.blur();
+                    setPage((p as number) - 1);
+                  }}
                   className={`pager-page-btn ${(p as number) - 1 === page ? "is-active" : ""}`}
                   style={{
                     minWidth: "30px",
@@ -1218,7 +1350,12 @@ export function ResultTable({
           </div>
 
           <button
-            onClick={() => setPage((current) => Math.min(pageCount - 1, current + 1))}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              (e.currentTarget as HTMLButtonElement)?.blur();
+              setPage((current) => Math.min(pageCount - 1, current + 1));
+            }}
             disabled={page >= pageCount - 1}
             title={page >= pageCount - 1 ? "Already on last page" : "Go to next page"}
             style={{ padding: "6px 12px", fontSize: "12px" }}
@@ -1226,7 +1363,12 @@ export function ResultTable({
             Next
           </button>
           <button
-            onClick={() => setPage(pageCount - 1)}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              (e.currentTarget as HTMLButtonElement)?.blur();
+              setPage(pageCount - 1);
+            }}
             disabled={page >= pageCount - 1}
             title={page >= pageCount - 1 ? "Already on last page" : "Go to last page"}
             style={{ padding: "6px 10px", fontSize: "12px" }}
@@ -1339,9 +1481,17 @@ export function ResultTable({
                       <div style={{ display: "flex", gap: "6px" }}>
                         <button
                           type="button"
-                          className="clear-all-link"
+                          className="select-all-link"
                           onClick={() => {
-                            setDraftSummaryColumns(new Set(table.columns.map((c) => c.name)));
+                            const visibleCols = table.columns.filter((c) =>
+                              !summaryColSearch.trim() ||
+                              c.name.toLowerCase().includes(summaryColSearch.trim().toLowerCase())
+                            );
+                            setDraftSummaryColumns((prev) => {
+                              const next = new Set(prev);
+                              visibleCols.forEach((c) => next.add(c.name));
+                              return next;
+                            });
                           }}
                         >
                           Select All
@@ -1352,148 +1502,167 @@ export function ResultTable({
                           onClick={() => {
                             setDraftSummaryColumns(new Set());
                             setDraftSummarySubValues({});
+                            setSummaryValueSearchMap({});
+                            setSummaryValueOperatorMap({});
+                            setSummaryValueTypeMap({});
                           }}
                         >
                           Clear
                         </button>
                       </div>
                     </div>
-                    <div className="cascading-column-list">
-                      {table.columns.map((col, colIdx) => {
-                        const isColChecked = draftSummaryColumns.has(col.name);
-                        const distinctVals = summaryUniqueColumnValues[col.name] || [];
-                        const subCount = draftSummarySubValues[col.name]?.size || 0;
-                        const isHovered = summaryHoveredCol === col.name;
+                    <div className="cascading-col-search">
+                      <Search size={12} className="search-icon" />
+                      <input
+                        id="summary-col-search"
+                        name="summaryColSearch"
+                        aria-label="Search summary columns"
+                        type="text"
+                        placeholder="Search columns..."
+                        value={summaryColSearch}
+                        onChange={(e) => setSummaryColSearch(e.target.value)}
+                      />
+                      {summaryColSearch && (
+                        <button
+                          type="button"
+                          className="clear-btn"
+                          aria-label="Clear column search"
+                          onClick={() => setSummaryColSearch("")}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                    <div className="cascading-column-list" onMouseLeave={cancelSummaryHoverTimer}>
+                      {table.columns
+                        .filter((col) =>
+                          !summaryColSearch.trim() ||
+                          col.name.toLowerCase().includes(summaryColSearch.trim().toLowerCase())
+                        )
+                        .map((col, colIdx) => {
+                          const isColChecked = draftSummaryColumns.has(col.name);
+                          const distinctVals = summaryUniqueColumnValues[col.name] || [];
+                          const subCount = draftSummarySubValues[col.name]?.size || 0;
+                          const isHovered = summaryHoveredCol === col.name;
 
-                        return (
-                          <div
-                            key={col.name}
-                            className={`cascading-column-item ${isHovered ? "is-hovered" : ""} ${isColChecked ? "has-active" : ""}`}
-                            onMouseEnter={() => {
-                              if (summaryHoveredCol !== col.name) {
-                                setSummaryHoveredCol(col.name);
-                              }
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDraftSummaryColumns((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(col.name)) {
-                                  next.delete(col.name);
-                                  setDraftSummarySubValues((subPrev) => ({ ...subPrev, [col.name]: new Set() }));
-                                } else {
-                                  next.add(col.name);
-                                }
-                                return next;
-                              });
-                            }}
-                          >
-                            <div style={{ display: "flex", alignItems: "center", gap: "6px", overflow: "hidden" }}>
-                              <input
-                                id={`cascading-col-${colIdx}`}
-                                name={`cascadingCol_${col.name}`}
-                                type="checkbox"
-                                checked={isColChecked}
-                                onChange={() => {}}
-                              />
-                              <span className="col-name" title={col.name}>{col.name}</span>
-                              <span className="active-badge" style={{ opacity: distinctVals.length > 0 ? 1 : 0.4 }}>
-                                {subCount > 0 ? `${subCount}/${distinctVals.length}` : distinctVals.length}
-                              </span>
+                          return (
+                            <div
+                              key={col.name}
+                              className={`cascading-column-item ${isHovered ? "is-hovered" : ""} ${isColChecked ? "has-active" : ""}`}
+                              onMouseEnter={() => handleSummaryColumnHover(col.name)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSummaryColumnClick(col.name);
+                                setDraftSummaryColumns((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(col.name)) {
+                                    next.delete(col.name);
+                                    setDraftSummarySubValues((subPrev) => ({ ...subPrev, [col.name]: new Set() }));
+                                  } else {
+                                    next.add(col.name);
+                                  }
+                                  return next;
+                                });
+                              }}
+                            >
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", overflow: "hidden" }}>
+                                <input
+                                  id={`cascading-col-${colIdx}`}
+                                  name={`cascadingCol_${col.name}`}
+                                  type="checkbox"
+                                  checked={isColChecked}
+                                  onChange={() => {}}
+                                />
+                                <span className="col-name" title={col.name}>{col.name}</span>
+                                <span className="active-badge" style={{ opacity: distinctVals.length > 0 ? 1 : 0.4 }}>
+                                  {subCount > 0 ? `${subCount}/${distinctVals.length}` : distinctVals.length}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="cascading-arrow-btn"
+                                title={`Inspect & filter ${col.name} values`}
+                                aria-label={`Inspect ${col.name} values`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSummaryColumnClick(col.name);
+                                }}
+                              >
+                                <ChevronRight size={14} className="arrow-icon" />
+                              </button>
                             </div>
-                            <ChevronRight size={14} className="arrow-icon" />
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
                     </div>
                   </div>
 
                   {summaryHoveredCol && (
-                    <div className="cascading-menu-right">
-                      <div className="flyout-header">
-                        <span className="flyout-title" title={summaryHoveredCol}>{summaryHoveredCol}</span>
-                        <div className="flyout-actions">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const values = summaryUniqueColumnValues[summaryHoveredCol] || [];
-                              setDraftSummarySubValues((prev) => ({
-                                ...prev,
-                                [summaryHoveredCol]: new Set(values)
-                              }));
-                              if (values.length > 0) {
-                                setDraftSummaryColumns((prev) => new Set(prev).add(summaryHoveredCol));
-                              }
-                            }}
-                          >
-                            Select All
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDraftSummarySubValues((prev) => ({
-                                ...prev,
-                                [summaryHoveredCol]: new Set()
-                              }));
-                              setDraftSummaryColumns((prev) => {
-                                const next = new Set(prev);
-                                next.delete(summaryHoveredCol);
-                                return next;
-                              });
-                            }}
-                          >
-                            Deselect All
-                          </button>
-                        </div>
-                      </div>
+                    <ColumnValuesFlyout
+                      columnName={summaryHoveredCol}
+                      allValues={summaryUniqueColumnValues[summaryHoveredCol] || []}
+                      selectedValues={draftSummarySubValues[summaryHoveredCol] || new Set()}
+                      search={summaryValueSearchMap[summaryHoveredCol] || ""}
+                      operator={summaryValueOperatorMap[summaryHoveredCol] || "contains"}
+                      valueType={summaryValueTypeMap[summaryHoveredCol] || "all"}
+                      emptyMessage="No distinct values in filtered results"
+                      idPrefix="cascading"
+                      onMouseEnter={cancelSummaryHoverTimer}
+                      onSearchChange={(val) =>
+                        setSummaryValueSearchMap((prev) => ({ ...prev, [summaryHoveredCol]: val }))
+                      }
+                      onOperatorChange={(op) =>
+                        setSummaryValueOperatorMap((prev) => ({ ...prev, [summaryHoveredCol]: op }))
+                      }
+                      onValueTypeChange={(vt) =>
+                        setSummaryValueTypeMap((prev) => ({ ...prev, [summaryHoveredCol]: vt }))
+                      }
+                      onSelectAll={(matchingValues) => {
+                        setDraftSummarySubValues((prev) => {
+                          const nextSet = new Set(prev[summaryHoveredCol] || []);
+                          matchingValues.forEach((v) => nextSet.add(v));
+                          return { ...prev, [summaryHoveredCol]: nextSet };
+                        });
+                        if (matchingValues.length > 0) {
+                          setDraftSummaryColumns((prev) => new Set(prev).add(summaryHoveredCol));
+                        }
+                      }}
+                      onDeselectAll={() => {
+                        setDraftSummarySubValues((prev) => ({
+                          ...prev,
+                          [summaryHoveredCol]: new Set()
+                        }));
+                        setDraftSummaryColumns((prev) => {
+                          const next = new Set(prev);
+                          next.delete(summaryHoveredCol);
+                          return next;
+                        });
+                      }}
+                      onToggleValue={(val) => {
+                        const nextSet = new Set(draftSummarySubValues[summaryHoveredCol] || []);
+                        if (nextSet.has(val)) nextSet.delete(val);
+                        else nextSet.add(val);
 
-                      <div className="flyout-values-list">
-                        {(summaryUniqueColumnValues[summaryHoveredCol] || []).map((val, valIdx) => {
-                          const currentSet = draftSummarySubValues[summaryHoveredCol] || new Set();
-                          const isChecked = currentSet.has(val);
+                        setDraftSummarySubValues((prev) => ({
+                          ...prev,
+                          [summaryHoveredCol]: nextSet
+                        }));
 
-                          return (
-                            <div
-                              key={val}
-                              className={`flyout-value-item ${isChecked ? "is-selected" : ""}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const nextSet = new Set(draftSummarySubValues[summaryHoveredCol] || []);
-                                if (nextSet.has(val)) nextSet.delete(val);
-                                else nextSet.add(val);
-
-                                setDraftSummarySubValues((prev) => ({
-                                  ...prev,
-                                  [summaryHoveredCol]: nextSet
-                                }));
-
-                                setDraftSummaryColumns((prev) => {
-                                  const nextCols = new Set(prev);
-                                  if (nextSet.size > 0) {
-                                    nextCols.add(summaryHoveredCol);
-                                  } else {
-                                    nextCols.delete(summaryHoveredCol);
-                                  }
-                                  return nextCols;
-                                });
-                              }}
-                            >
-                              <input
-                                id={`cascading-val-${summaryHoveredCol}-${valIdx}`}
-                                name={`cascadingVal_${summaryHoveredCol}`}
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => {}}
-                              />
-                              <span title={val}>{val}</span>
-                            </div>
-                          );
-                        })}
-                        {(summaryUniqueColumnValues[summaryHoveredCol] || []).length === 0 && (
-                          <div className="empty-flyout">No distinct values in filtered results</div>
-                        )}
-                      </div>
-                    </div>
+                        setDraftSummaryColumns((prev) => {
+                          const nextCols = new Set(prev);
+                          if (nextSet.size > 0) {
+                            nextCols.add(summaryHoveredCol);
+                          } else {
+                            nextCols.delete(summaryHoveredCol);
+                          }
+                          return nextCols;
+                        });
+                      }}
+                      onResetFilters={() => {
+                        setSummaryValueSearchMap((prev) => ({ ...prev, [summaryHoveredCol]: "" }));
+                        setSummaryValueOperatorMap((prev) => ({ ...prev, [summaryHoveredCol]: "contains" }));
+                        setSummaryValueTypeMap((prev) => ({ ...prev, [summaryHoveredCol]: "all" }));
+                      }}
+                    />
                   )}
                 </div>
               )}
@@ -1575,7 +1744,11 @@ export function ResultTable({
           {activeValueFiltersCount > 0 && (
             <button
               type="button"
-              onClick={() => setSelectedValueFilters({})}
+              onClick={() => {
+                setSelectedValueFilters({});
+                setExcludedValueFilters({});
+                setPage(0);
+              }}
               style={{
                 background: "rgba(220, 38, 38, 0.08)",
                 border: "1px solid rgba(220, 38, 38, 0.3)",
@@ -1593,7 +1766,7 @@ export function ResultTable({
         </div>
 
         <div className="table-container-outer">
-          <div className="summary-table-body-wrap">
+          <div className="summary-table-body-wrap" ref={summaryTableBodyRef}>
             <table style={{ width: "max-content", minWidth: "100%" }}>
               <thead>
                 <tr>
@@ -1655,6 +1828,40 @@ export function ResultTable({
                     const totalRefRows = summaryScope === "filtered" ? rows.length : table.rows.length;
                     const pct = totalRefRows > 0 ? ((item.count / totalRefRows) * 100).toFixed(1) : "0.0";
 
+                    const summaryRowJson: Record<string, unknown> =
+                      selectedColsList.length >= 2
+                        ? { ...item.valuesMap, Count: item.count, "% Share": `${pct}%` }
+                        : {
+                            "Column Name": item.primaryCol,
+                            "Distinct Output Value": item.primaryVal,
+                            Count: item.count,
+                            "% Share": `${pct}%`
+                          };
+                    const openSummaryContextMenu = (
+                      e: React.MouseEvent,
+                      colName: string,
+                      displayValue: string,
+                      filterColName?: string,
+                      filterValue?: string,
+                      isWrapped?: boolean
+                    ) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setContextMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        tableKind: "summary",
+                        colName,
+                        displayValue,
+                        rawValue: displayValue,
+                        rowIndex: idx,
+                        rowJson: summaryRowJson,
+                        filterColName,
+                        filterValue,
+                        isWrapped
+                      });
+                    };
+
                     return (
                       <tr key={idx} className="table-row-item">
                         {selectedColsList.length >= 2 ? (
@@ -1666,6 +1873,7 @@ export function ResultTable({
                             return (
                               <td
                                 key={colName}
+                                onContextMenu={(e) => openSummaryContextMenu(e, colName, val, colName, val, isWrapped)}
                                 style={{
                                   width: `${width}px`,
                                   minWidth: `${width}px`,
@@ -1689,6 +1897,9 @@ export function ResultTable({
                               const isWrapped = summaryWrappedCols.has("Column Name");
                               return (
                                 <td
+                                  onContextMenu={(e) =>
+                                    openSummaryContextMenu(e, "Column Name", item.primaryCol ?? "", undefined, undefined, isWrapped)
+                                  }
                                   style={{
                                     width: `${colWidth}px`,
                                     minWidth: `${colWidth}px`,
@@ -1710,6 +1921,16 @@ export function ResultTable({
                               const isWrapped = summaryWrappedCols.has("Distinct Output Value");
                               return (
                                 <td
+                                  onContextMenu={(e) =>
+                                    openSummaryContextMenu(
+                                      e,
+                                      "Distinct Output Value",
+                                      item.primaryVal ?? "",
+                                      item.primaryCol,
+                                      item.primaryVal ?? "",
+                                      isWrapped
+                                    )
+                                  }
                                   style={{
                                     width: `${valWidth}px`,
                                     minWidth: `${valWidth}px`,
@@ -1732,6 +1953,7 @@ export function ResultTable({
                           const countWidth = summaryColumnWidths["Count"] ?? getDefaultSummaryColumnWidth("Count");
                           return (
                             <td
+                              onContextMenu={(e) => openSummaryContextMenu(e, "Count", item.count.toLocaleString())}
                               style={{
                                 width: `${countWidth}px`,
                                 minWidth: `${countWidth}px`,
@@ -1749,6 +1971,7 @@ export function ResultTable({
                           const pctWidth = summaryColumnWidths["% Share"] ?? getDefaultSummaryColumnWidth("% Share");
                           return (
                             <td
+                              onContextMenu={(e) => openSummaryContextMenu(e, "% Share", `${pct}%`)}
                               style={{
                                 width: `${pctWidth}px`,
                                 minWidth: `${pctWidth}px`,
@@ -1776,7 +1999,12 @@ export function ResultTable({
         <div className="pager" style={{ marginTop: "12px", paddingTop: "12px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <button
-              onClick={() => setSummaryPage(0)}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                (e.currentTarget as HTMLButtonElement)?.blur();
+                setSummaryPage(0);
+              }}
               disabled={summaryPage === 0}
               title={summaryPage === 0 ? "Already on first page" : "Go to first page"}
               style={{ padding: "6px 10px", fontSize: "12px" }}
@@ -1784,7 +2012,12 @@ export function ResultTable({
               First
             </button>
             <button
-              onClick={() => setSummaryPage((current) => Math.max(0, current - 1))}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                (e.currentTarget as HTMLButtonElement)?.blur();
+                setSummaryPage((current) => Math.max(0, current - 1));
+              }}
               disabled={summaryPage === 0}
               title={summaryPage === 0 ? "No previous page" : "Go to previous page"}
               style={{ padding: "6px 12px", fontSize: "12px" }}
@@ -1807,7 +2040,11 @@ export function ResultTable({
                   <button
                     key={`summary-page-${p}`}
                     type="button"
-                    onClick={() => setSummaryPage((p as number) - 1)}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      (e.currentTarget as HTMLButtonElement)?.blur();
+                      setSummaryPage((p as number) - 1);
+                    }}
                     className={`pager-page-btn ${(p as number) - 1 === summaryPage ? "is-active" : ""}`}
                     style={{
                       minWidth: "30px",
@@ -1830,7 +2067,12 @@ export function ResultTable({
             </div>
 
             <button
-              onClick={() => setSummaryPage((current) => Math.min(summaryPageCount - 1, current + 1))}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                (e.currentTarget as HTMLButtonElement)?.blur();
+                setSummaryPage((current) => Math.min(summaryPageCount - 1, current + 1));
+              }}
               disabled={summaryPage >= summaryPageCount - 1}
               title={summaryPage >= summaryPageCount - 1 ? "Already on last page" : "Go to next page"}
               style={{ padding: "6px 12px", fontSize: "12px" }}
@@ -1838,7 +2080,12 @@ export function ResultTable({
               Next
             </button>
             <button
-              onClick={() => setSummaryPage(summaryPageCount - 1)}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                (e.currentTarget as HTMLButtonElement)?.blur();
+                setSummaryPage(summaryPageCount - 1);
+              }}
               disabled={summaryPage >= summaryPageCount - 1}
               title={summaryPage >= summaryPageCount - 1 ? "Already on last page" : "Go to last page"}
               style={{ padding: "6px 10px", fontSize: "12px" }}
@@ -1881,6 +2128,71 @@ export function ResultTable({
           </div>
         </div>
       </article>
+
+      {contextMenu && (
+        <CellContextMenu
+          menu={contextMenu}
+          onClose={() => setContextMenu(null)}
+          onCopyValue={() => void copyTextToClipboard(contextMenu.displayValue, "Copied cell value to clipboard")}
+          onCopyColumnName={() => void copyTextToClipboard(contextMenu.colName, `Copied column "${contextMenu.colName}"`)}
+          onCopyRowJson={() =>
+            void copyTextToClipboard(JSON.stringify(contextMenu.rowJson, null, 2), "Copied row as JSON")
+          }
+          onFilterInclude={
+            contextMenu.filterColName
+              ? () => {
+                  const col = contextMenu.filterColName!;
+                  const val = contextMenu.filterValue ?? contextMenu.rawValue;
+                  setSelectedValueFilters((prev) => ({
+                    ...prev,
+                    [col]: new Set([val])
+                  }));
+                  setExcludedValueFilters((prev) => {
+                    if (!prev[col]) return prev;
+                    const next = { ...prev };
+                    delete next[col];
+                    return next;
+                  });
+                  setPage(0);
+                }
+              : undefined
+          }
+          onFilterExclude={
+            contextMenu.filterColName
+              ? () => {
+                  const col = contextMenu.filterColName!;
+                  const val = contextMenu.filterValue ?? contextMenu.rawValue;
+                  setExcludedValueFilters((prev) => {
+                    const nextSet = new Set(prev[col] || []);
+                    nextSet.add(val);
+                    return { ...prev, [col]: nextSet };
+                  });
+                  setSelectedValueFilters((prev) => {
+                    if (!prev[col]?.has(val)) return prev;
+                    const nextSet = new Set(prev[col]);
+                    nextSet.delete(val);
+                    return { ...prev, [col]: nextSet };
+                  });
+                  setPage(0);
+                }
+              : undefined
+          }
+          onToggleWrap={() => {
+            if (contextMenu.tableKind === "primary") {
+              toggleRowWrap(contextMenu.rowIndex);
+            } else {
+              toggleSummaryColWrap(contextMenu.colName);
+            }
+          }}
+        />
+      )}
+
+      {copyToast && (
+        <div className="copy-toast" role="status" aria-live="polite">
+          <Check size={14} />
+          <span>{copyToast}</span>
+        </div>
+      )}
     </article>
   );
 }
