@@ -157,8 +157,13 @@ export function GraphicalWorkspaceSelect({
                   <div style={{ display: "flex", flexDirection: "column", gap: "2px", overflow: "hidden" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", overflow: "hidden" }}>
                       <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--color-text-primary)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                        🏢 {ws.name}
+                        {ws.resourceKind === "appinsights" ? "⚡" : "🏢"} {ws.name}
                       </span>
+                      {ws.resourceKind === "appinsights" && (
+                        <span style={{ fontSize: "10px", color: "#fff", background: "#7c3aed", padding: "1px 5px", borderRadius: "4px", fontWeight: 700, whiteSpace: "nowrap" }}>
+                          App Insights
+                        </span>
+                      )}
                       {ws.subscriptionName && (
                         <span style={{ fontSize: "10px", color: "var(--color-text-secondary)", background: "rgba(111, 123, 96, 0.18)", border: "1px solid var(--glass-border)", padding: "1px 5px", borderRadius: "4px", whiteSpace: "nowrap" }}>
                           {ws.subscriptionName}

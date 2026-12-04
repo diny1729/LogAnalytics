@@ -5,7 +5,8 @@ param (
     [string]$Platform = "linux/amd64",
     [string]$ConfigFile = "../aks/deploy-config.json",
     [switch]$NoPush,
-    [switch]$LoadLocal
+    [switch]$LoadLocal,
+    [switch]$UseAcrBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,7 +16,11 @@ $CurrentOS = if ($PSVersionTable.Platform) { $PSVersionTable.Platform } elseif (
 Write-Host "Detected Execution Host: $CurrentOS VM (PowerShell $($PSVersionTable.PSVersion))" -ForegroundColor Cyan
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ResolvedConfigFile = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir $ConfigFile))
+$ResolvedConfigFile = if ([System.IO.Path]::IsPathRooted($ConfigFile)) {
+    [System.IO.Path]::GetFullPath($ConfigFile)
+} else {
+    [System.IO.Path]::GetFullPath((Join-Path $ScriptDir $ConfigFile))
+}
 
 if (Test-Path $ResolvedConfigFile) {
     $Config = Get-Content $ResolvedConfigFile | ConvertFrom-Json
@@ -29,16 +34,46 @@ if (-not $AcrName -or $AcrName -like "*<*") {
     exit 1
 }
 
+if (-not $ImageName) { $ImageName = "loganalytics-app" }
+if (-not $ImageTag) { $ImageTag = "latest" }
+
 $FullImageName = "${AcrName}.azurecr.io/${ImageName}:${ImageTag}"
+$RootDir = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir ".."))
+$DockerfilePath = Join-Path $RootDir "Dockerfile"
+
+# Check if local Docker daemon is running
+$DockerAvailable = $false
+if (-not $UseAcrBuild) {
+    try {
+        $null = docker info 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $DockerAvailable = $true
+        }
+    } catch {
+        $DockerAvailable = $false
+    }
+}
+
+if (-not $DockerAvailable) {
+    if ($LoadLocal -or $NoPush) {
+        Write-Error "Local Docker daemon is not running, which is required for -LoadLocal or -NoPush. Start Docker Desktop or omit these flags to build in ACR via 'az acr build'."
+        exit 1
+    }
+    Write-Host "Local Docker daemon not available (or -UseAcrBuild specified). Building & pushing directly in Azure via 'az acr build'..." -ForegroundColor Yellow
+    az acr build --registry $AcrName --image "${ImageName}:${ImageTag}" --platform $Platform --file $DockerfilePath $RootDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "az acr build failed to build and push the image."
+        exit 1
+    }
+    Write-Host "Image successfully built and pushed via ACR Tasks: $FullImageName" -ForegroundColor Green
+    exit 0
+}
 
 # Log in to ACR if pushing
 if (-not $NoPush -and -not $LoadLocal) {
     Write-Host "Logging into Azure Container Registry: $AcrName..." -ForegroundColor Cyan
     az acr login --name $AcrName
 }
-
-$RootDir = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir ".."))
-$DockerfilePath = Join-Path $RootDir "Dockerfile"
 
 # Ensure buildx builder exists and supports cross-platform container builds
 function Ensure-BuildxBuilder {

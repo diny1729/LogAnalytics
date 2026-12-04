@@ -4,11 +4,11 @@ import { starterQuery, CUSTOM_PRESET } from "../constants/presets";
 import { getEnv } from "../env";
 
 export function getPredefinedWorkspaces(): AzureWorkspace[] {
-  const envWorkspaces = getEnv("VITE_WORKSPACES");
   const list: AzureWorkspace[] = [];
-  
-  if (envWorkspaces.trim()) {
-    envWorkspaces.split(",").forEach((entry: string) => {
+
+  const parseEntries = (raw: string, kind: "workspace" | "appinsights") => {
+    if (!raw.trim()) return;
+    raw.split(",").forEach((entry: string) => {
       const trimmed = entry.trim();
       if (!trimmed) return;
 
@@ -16,7 +16,6 @@ export function getPredefinedWorkspaces(): AzureWorkspace[] {
       let wsName = "";
       let customerId = "";
 
-      // Check format: SubscriptionName/WorkspaceName:CustomerId
       if (trimmed.includes("/") && trimmed.includes(":")) {
         const slashIdx = trimmed.indexOf("/");
         subName = trimmed.substring(0, slashIdx).trim();
@@ -29,16 +28,13 @@ export function getPredefinedWorkspaces(): AzureWorkspace[] {
       } else {
         const parts = trimmed.split(":");
         if (parts.length >= 3) {
-          // Format: SubscriptionName:WorkspaceName:CustomerId
           subName = parts[0].trim();
           wsName = parts[1].trim();
           customerId = parts.slice(2).join(":").trim();
         } else if (parts.length === 2) {
-          // Format: WorkspaceName:CustomerId
           wsName = parts[0].trim();
           customerId = parts[1].trim();
         } else {
-          // Format: CustomerId
           customerId = trimmed;
           wsName = `Predefined (${customerId.substring(0, 8)}...)`;
         }
@@ -50,11 +46,15 @@ export function getPredefinedWorkspaces(): AzureWorkspace[] {
           name: wsName || customerId,
           customerId,
           subscriptionName: subName || "Default Subscription",
-          subscriptionId: subName || undefined
+          subscriptionId: subName || undefined,
+          resourceKind: kind
         });
       }
     });
-  }
+  };
+
+  parseEntries(getEnv("VITE_WORKSPACES"), "workspace");
+  parseEntries(getEnv("VITE_APP_INSIGHTS"), "appinsights");
 
   const defaultWs = getEnv("VITE_LOG_ANALYTICS_WORKSPACE_ID");
   if (defaultWs && defaultWs.trim() && !list.some(w => w.customerId === defaultWs.trim())) {
@@ -62,7 +62,8 @@ export function getPredefinedWorkspaces(): AzureWorkspace[] {
       id: defaultWs.trim(),
       name: "Default Workspace (.env)",
       customerId: defaultWs.trim(),
-      subscriptionName: "Default Subscription"
+      subscriptionName: "Default Subscription",
+      resourceKind: "workspace"
     });
   }
 

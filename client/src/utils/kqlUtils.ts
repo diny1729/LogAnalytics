@@ -1,7 +1,8 @@
 import type { PresetOption, PresetQuery, KqlSyntaxError } from "../types";
 import { PRESETS, CUSTOM_PRESET } from "../constants/presets";
 import { VALID_KQL_OPERATORS } from "../constants/kql";
-import { buildOptionClause } from "./filterUtils";
+import { buildOptionClause, findLastLetIndex } from "./filterUtils";
+export { findLastLetIndex };
 
 export function findMatchingPreset(queryText: string): PresetQuery {
   const clean = (queryText || "").trim();
@@ -222,22 +223,6 @@ export function validateKql(query: string): KqlSyntaxError[] {
   return errors;
 }
 
-export function findLastLetIndex(lines: string[]): number {
-  let inLet = false;
-  let lastLetIdx = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = (lines[i] ?? "").replace(/\/\/.*$/, "").trim();
-    if (!inLet && /^\s*let\s+\w+\s*=/i.test(trimmed)) {
-      inLet = true;
-    }
-    if (inLet && trimmed.endsWith(";")) {
-      lastLetIdx = i;
-      inLet = false;
-    }
-  }
-  return lastLetIdx;
-}
-
 export function healCorruptedWafBlocksQuery(query: string): string {
   if (!query || !query.includes("let wafBlocks")) return query;
 
@@ -249,7 +234,7 @@ export function healCorruptedWafBlocksQuery(query: string): string {
     if (!trimmedBetween.endsWith(";") || between.includes("Country") || between.includes("| project \n")) {
       const existingActionMatch = between.match(/\|\s*where\s+action_s\s+[^\n;]+/i);
       const actionClause = existingActionMatch ? existingActionMatch[0].trim() : '| where action_s =~ "Block"';
-      const canonicalWaf = `let wafBlocks = AzureDiagnostics\n    | where Category =~ "FrontDoorWebApplicationFirewallLog"\n    ${actionClause}\n    | project TimeGenerated, Resource, host_s, action_s, ruleName_s, requestUri_s, Client_IP = clientIP_s, trackingReference_s, socketIP_s;\n`;
+      const canonicalWaf = `let wafBlocks = AzureDiagnostics\n    | where Category =~ "FrontDoorWebApplicationFirewallLog"\n    ${actionClause}\n    | project TimeGenerated, Resource, host_s, action_s, ruleName_s, requestUri_s, Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;\n`;
       return query.slice(0, wafIdx) + canonicalWaf + query.slice(accessIdx);
     }
   }

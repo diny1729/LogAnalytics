@@ -45,13 +45,17 @@ This application is purpose-built as a **single-pane-of-glass multi-subscription
   - 🌅 **Sunset Amber**: Warm espresso backdrop with glowing golden amber accents.
   - ❄️ **Arctic Glacier**: Deep arctic fjord with polar glacier mint teal accents.
 
-### 4. ⚡ Alphabetical Log Presets Library (21 Presets)
+### 4. ⚡ Alphabetical Log Presets Library (25 Presets)
 Interactive **⚡ Log Presets** dropdown menu and **Quick Switch** chips, automatically sorted in strict alphabetical order:
 - **ADF Activity Runs** (`AzureDiagnostics` ActivityRuns telemetry including pipeline runs, SQL stored procedures, URLs, and inputs/outputs)
 - **ADF Pipeline Logs** (`AzureDiagnostics` with `FACTORIES` resource type & failure status)
 - **AFD Access Log** (`AzureDiagnostics` FrontDoorAccessLog with client IP & routing rules)
 - **AFD Firewall Log** (`AzureDiagnostics` FrontDoorWebApplicationFirewallLog WAF actions joined with `FrontDoorAccessLog` for Country geo-telemetry)
+- **Anamoly allowed** (`AzureDiagnostics` FrontDoorWebApplicationFirewallLog Anomaly actions joined with `FrontDoorAccessLog` for HTTP status, method, country, and user agent)
 - **App Gateway Log** (`AzureDiagnostics` ApplicationGatewayAccessLog with status & latency)
+- **App Insights Exceptions** (`exceptions` Application Insights exception telemetry with `cloud_RoleInstance` & dynamic `customDimensions`)
+- **App Insights Requests** (`requests` Application Insights HTTP request telemetry with `cloud_RoleInstance` & dynamic `customDimensions`)
+- **App Insights Traces** (`traces` Application Insights trace logs with `cloud_RoleInstance` & dynamic `customDimensions`)
 - **App Service HTTP Logs** (`AppServiceHTTPLogs` IIS access telemetry & status codes)
 - **Automation Job Logs** (`AzureDiagnostics` MICROSOFT.AUTOMATION JobLogs)
 - **Azure Firewall Application Log** (`AzureDiagnostics` AZFWApplicationRule with FQDN & TLS inspection)

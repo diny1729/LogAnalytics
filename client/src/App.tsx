@@ -748,6 +748,13 @@ export function App() {
       return;
     }
 
+    const matchedWs = workspaces.find((w) => w.customerId === targetWs);
+    const targetType: "workspace" | "appinsights" =
+      matchedWs?.resourceKind === "appinsights" || preset.id.startsWith("appinsights-")
+        ? "appinsights"
+        : "workspace";
+    const timeCol = targetType === "appinsights" ? "timestamp" : "TimeGenerated";
+
     const currentSeq = (dynamicFilterSeqMapRef.current[tabId] || 0) + 1;
     dynamicFilterSeqMapRef.current[tabId] = currentSeq;
 
@@ -762,7 +769,7 @@ export function App() {
 
     // 1. Primary approach: Single multi-column distinct query to fetch the relational mapping in one shot
     const fields = preset.dynamicFilters.map((f) => f.field);
-    const combinedQuery = `${cleanBase}\n| where TimeGenerated > ago(7d)\n| distinct ${fields.join(", ")}`;
+    const combinedQuery = `${cleanBase}\n| where ${timeCol} > ago(7d)\n| distinct ${fields.join(", ")}`;
 
     try {
       let res;
@@ -771,6 +778,7 @@ export function App() {
           query: combinedQuery,
           timespan: "P7D",
           workspaceId: targetWs,
+          targetType,
           filters: []
         });
       } catch {
@@ -778,6 +786,7 @@ export function App() {
           query: `${cleanBase}\n| distinct ${fields.join(", ")}`,
           timespan: "P7D",
           workspaceId: targetWs,
+          targetType,
           filters: []
         });
       }
@@ -824,7 +833,7 @@ export function App() {
       if (dynamicFilterSeqMapRef.current[tabId] !== currentSeq) return;
       const filter = preset.dynamicFilters[i];
       try {
-        let q = `${cleanBase}\n| where TimeGenerated > ago(7d)`;
+        let q = `${cleanBase}\n| where ${timeCol} > ago(7d)`;
 
         for (let j = 0; j < i; j++) {
           const prevFilter = preset.dynamicFilters[j];
@@ -842,6 +851,7 @@ export function App() {
             query: q,
             timespan: "P7D",
             workspaceId: targetWs,
+            targetType,
             filters: []
           });
         } catch {
@@ -859,6 +869,7 @@ export function App() {
             query: fallbackQ,
             timespan: "P7D",
             workspaceId: targetWs,
+            targetType,
             filters: []
           });
         }
@@ -1170,10 +1181,16 @@ export function App() {
         }
       }
 
+      const targetWsId = tabObj.workspaceId.trim() || undefined;
+      const matchedTargetWs = targetWsId ? workspaces.find((w) => w.customerId === targetWsId) : undefined;
+      const queryTargetType: "workspace" | "appinsights" =
+        matchedTargetWs?.resourceKind === "appinsights" ? "appinsights" : "workspace";
+
       const response = await runQuery({
         query: tabObj.query,
         timespan: finalTimespan,
-        workspaceId: tabObj.workspaceId.trim() || undefined,
+        workspaceId: targetWsId,
+        targetType: queryTargetType,
         filters: [],
         maxRows: targetMaxRows,
         token

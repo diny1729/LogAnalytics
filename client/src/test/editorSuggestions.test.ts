@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BASE_KQL_SUGGESTIONS } from "../constants/kql";
+import { validateKql } from "../utils/kqlUtils";
+import { getRelatedColumns } from "../utils/filterUtils";
 
 describe("KQL Suggestions spacing", () => {
   it("does not have extra whitespace inside set parentheses in BASE_KQL_SUGGESTIONS", () => {
@@ -140,5 +142,37 @@ describe("KQL Suggestions spacing", () => {
       type: "function"
     });
     expect(result).toBe("| where TimeGenerated > ago(1h) | project TimeGenerated");
+  });
+
+  it("accepts project-away without syntax errors and keeps all joined columns visible", () => {
+    const query = `let wafEvents = AzureDiagnostics
+| where Category == "FrontDoorWebApplicationFirewallLog"
+| where action_s contains "Anomaly"
+| project WAF_Time=TimeGenerated, JoinKey=tolower(trackingReference_s), Client_Ip=clientIP_s, host_s, requestUri_s, action_s, ruleName_s, details_msg_s;
+let afdAccess = AzureDiagnostics
+| where Category == "FrontDoorAccessLog"
+| project Access_Time=TimeGenerated, JoinKey=tolower(trackingReference_s), httpStatusDetails_s, httpMethod_s, clientCountry_s, userAgent_s;
+wafEvents
+| join kind=leftouter afdAccess on JoinKey
+| project-away JoinKey, JoinKey1
+| order by WAF_Time desc`;
+
+    expect(validateKql(query)).toEqual([]);
+
+    const returnedCols = [
+      "WAF_Time",
+      "Client_Ip",
+      "host_s",
+      "requestUri_s",
+      "action_s",
+      "ruleName_s",
+      "details_msg_s",
+      "Access_Time",
+      "httpStatusDetails_s",
+      "httpMethod_s",
+      "clientCountry_s",
+      "userAgent_s"
+    ];
+    expect(getRelatedColumns(query, returnedCols)).toEqual(returnedCols);
   });
 });

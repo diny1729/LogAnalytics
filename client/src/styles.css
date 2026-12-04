@@ -528,17 +528,26 @@ select.max-rows-select {
   overflow-x: auto;
   overflow-y: auto;
   contain: content;
-  /* Contain both horizontal and vertical overscroll so scrolling inside or reaching the
-     last row / last page of table never chains or jumps the outer webpage scroll position. */
+  /* Contain horizontal overscroll (prevents browser back/forward swipe), while letting
+     vertical scroll chain to the page once the table reaches its first/last row. */
   overscroll-behavior-x: contain;
-  overscroll-behavior-y: contain;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: auto;
   -webkit-overflow-scrolling: touch;
 }
 
 .summary-table-body-wrap {
   min-height: 380px;
   max-height: 630px; /* 1.5x larger than previous 420px */
+}
+
+.table-top-scrollbar {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  overscroll-behavior-x: contain;
 }
 
 /* Custom Scrollbar for sleek Glassmorphism UI */

@@ -231,6 +231,22 @@ export function computeDynamicFilterValues(
   return result;
 }
 
+export function findLastLetIndex(lines: string[]): number {
+  let inLet = false;
+  let lastLetIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = (lines[i] ?? "").replace(/\/\/.*$/, "").trim();
+    if (!inLet && /^\s*let\s+\w+\s*=/i.test(trimmed)) {
+      inLet = true;
+    }
+    if (inLet && trimmed.endsWith(";")) {
+      lastLetIdx = i;
+      inLet = false;
+    }
+  }
+  return lastLetIdx;
+}
+
 export function getRelatedColumns(
   queryText: string = "",
   tableColumns: string[] = [],
@@ -240,19 +256,29 @@ export function getRelatedColumns(
 
   const text = queryText || "";
   // Strip single-line KQL comments (lines starting with // or inline //)
-  const activeCode = text
-    .split("\n")
-    .map((line) => {
-      const commentIdx = line.indexOf("//");
-      return commentIdx >= 0 ? line.slice(0, commentIdx) : line;
-    })
-    .join("\n");
+  const strippedLines = text.split("\n").map((line) => {
+    const commentIdx = line.indexOf("//");
+    return commentIdx >= 0 ? line.slice(0, commentIdx) : line;
+  });
+  // Only inspect the main query body after any `let ...;` statements so inner `| project` clauses don't hide joined columns
+  const lastLetIdx = findLastLetIndex(strippedLines);
+  const activeCode = (lastLetIdx >= 0 ? strippedLines.slice(lastLetIdx + 1) : strippedLines).join("\n");
 
   // 1. Check for | summarize clause
   const summarizeMatch = activeCode.match(/\|\s*summarize\s+([^|]+)/i);
   if (summarizeMatch) {
     return tableColumns;
   }
+
+  const includeDynamicCustomDimensions = (cols: string[]) => {
+    const hasCd = cols.some((c) => c.toLowerCase() === "customdimensions");
+    if (!hasCd) return cols;
+    const existing = new Set(cols);
+    const dynamicCdCols = tableColumns.filter(
+      (c) => c.startsWith("customDimensions.") && !existing.has(c)
+    );
+    return dynamicCdCols.length > 0 ? [...cols, ...dynamicCdCols] : cols;
+  };
 
   // 2. Check for | project clause (take the last active | project clause)
   const projectMatches = [...activeCode.matchAll(/\|\s*project\s+([^|]+)/gi)];
@@ -263,7 +289,7 @@ export function getRelatedColumns(
     const projectedSet = new Set(projectedNames.map((n) => n.toLowerCase()));
     const matched = tableColumns.filter((col) => projectedSet.has((col ?? "").toLowerCase()));
     if (matched.length > 0) {
-      return matched;
+      return includeDynamicCustomDimensions(matched);
     }
   }
 
@@ -271,7 +297,7 @@ export function getRelatedColumns(
   if (presetProjectCols && presetProjectCols.size > 0) {
     const matched = tableColumns.filter((col) => presetProjectCols.has(col));
     if (matched.length > 0) {
-      return matched;
+      return includeDynamicCustomDimensions(matched);
     }
   }
 

@@ -3,6 +3,7 @@
 param (
     [string]$ConfigFile = "../aks/deploy-config.json",
     [switch]$AutoApprove,
+    [switch]$UseAcrBuild,
     [string]$TagOverride,
     [string]$Platform = "linux/amd64"
 )
@@ -60,40 +61,13 @@ if ($SubscriptionId -and $SubscriptionId -notlike "*<*") {
     az account set --subscription $SubscriptionId
 }
 
-# Step 2: ACR Login
-Write-Host "Authenticating with Azure Container Registry: $AcrName..." -ForegroundColor Cyan
-az acr login --name $AcrName
-
-# Step 3: Build & Push Production Docker Image with Buildx
-$RootDir = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir ".."))
-$DockerfilePath = Join-Path $RootDir "Dockerfile"
-
-function Ensure-BuildxBuilder {
-    param ([string]$BuilderName = "loganalytics-builder")
-    try {
-        $builders = docker buildx ls 2>$null
-        if ($builders -notmatch $BuilderName) {
-            Write-Host "Creating and bootstrapping buildx builder instance '$BuilderName'..." -ForegroundColor Cyan
-            docker buildx create --name $BuilderName --driver docker-container --use 2>$null
-            docker buildx inspect --bootstrap 2>$null
-        } else {
-            docker buildx use $BuilderName 2>$null
-        }
-    } catch {
-        Write-Warning "Using default buildx builder instance."
-    }
-}
-
-Ensure-BuildxBuilder
-
-Write-Host "Building and pushing Production Docker image with Buildx [$FullImageName] for platform [$Platform]..." -ForegroundColor Green
-docker buildx build --platform $Platform -t $FullImageName -f $DockerfilePath --push $RootDir
-
+# Step 2 & 3: Build & Push Production Image (uses local Docker Buildx if running, or 'az acr build' fallback)
+$BuildPushScript = Join-Path $ScriptDir "build-push-acr.ps1"
+& $BuildPushScript -AcrName $AcrName -ImageName $ImageName -ImageTag $ImageTag -Platform $Platform -ConfigFile $ResolvedConfigFile -UseAcrBuild:$UseAcrBuild
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Buildx failed to build and push the production image to ACR."
+    Write-Error "Failed to build and push the production image to ACR."
     exit 1
 }
-Write-Host "Image successfully built and pushed to ACR!" -ForegroundColor Green
 
 # Step 4: Confirmation Prompt before AKS Deployment
 Write-Host ""

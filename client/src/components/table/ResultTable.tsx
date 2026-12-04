@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BarChart3,
   Check,
@@ -13,7 +14,7 @@ import {
   SlidersHorizontal
 } from "lucide-react";
 import type { PresetQuery, QueryTable, FilterOperator, ValueTypeFilter } from "../../types";
-import { formatCell, toCsv } from "../../utils/formatUtils";
+import { expandCustomDimensionsTable, formatCell, toCsv, type TimezoneMode } from "../../utils/formatUtils";
 import { getRelatedColumns } from "../../utils/filterUtils";
 import { ColumnValuesFlyout } from "./ColumnValuesFlyout";
 import { CellContextMenu, type CellContextMenuState } from "./CellContextMenu";
@@ -89,19 +90,23 @@ function getPageNumbers(currentPage: number, totalPages: number): (number | "...
 }
 
 export function ResultTable({
-  table,
+  table: rawTable,
   query = "",
   presetProjectColumns,
   activePreset,
   workspaceId
 }: ResultTableProps) {
+  const table = useMemo(() => expandCustomDimensionsTable(rawTable), [rawTable]);
   const [search, setSearch] = useState("");
   const [sortColumnName, setSortColumnName] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<"asc" | "desc" | null>(null);
-  const [useLocalTime, setUseLocalTime] = useState(true);
+  const [timezoneMode, setTimezoneMode] = useState<TimezoneMode>("local");
   const [page, setPage] = useState(0);
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
   const tableBodyRef = useRef<HTMLDivElement | null>(null);
+  const tableElRef = useRef<HTMLTableElement | null>(null);
   const summaryTableBodyRef = useRef<HTMLDivElement | null>(null);
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
 
   // Scroll table body to top whenever page changes so new page rows start at row 1
   useEffect(() => {
@@ -109,6 +114,22 @@ export function ResultTable({
       tableBodyRef.current.scrollTop = 0;
     }
   }, [page]);
+
+  function handleTopScroll() {
+    if (!topScrollRef.current || !tableBodyRef.current) return;
+    const nextLeft = topScrollRef.current.scrollLeft;
+    if (Math.abs(tableBodyRef.current.scrollLeft - nextLeft) >= 1) {
+      tableBodyRef.current.scrollLeft = nextLeft;
+    }
+  }
+
+  function handleBodyScroll() {
+    if (!topScrollRef.current || !tableBodyRef.current) return;
+    const nextLeft = tableBodyRef.current.scrollLeft;
+    if (Math.abs(topScrollRef.current.scrollLeft - nextLeft) >= 1) {
+      topScrollRef.current.scrollLeft = nextLeft;
+    }
+  }
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
   const [resizingCol, setResizingCol] = useState<{ name: string; startX: number; startWidth: number } | null>(null);
   const [draggedColumn, setDraggedColumn] = useState<string | null>(null);
@@ -374,6 +395,7 @@ export function ResultTable({
   const [summaryScope, setSummaryScope] = useState<"filtered" | "all">("filtered");
   const [summarySelectedColumns, setSummarySelectedColumns] = useState<Set<string>>(new Set());
   const [summarySelectedSubValues, setSummarySelectedSubValues] = useState<Record<string, Set<string>>>({});
+  const [summaryExcludedSubValues, setSummaryExcludedSubValues] = useState<Record<string, Set<string>>>({});
   const [draftSummaryColumns, setDraftSummaryColumns] = useState<Set<string>>(new Set());
   const [draftSummarySubValues, setDraftSummarySubValues] = useState<Record<string, Set<string>>>({});
 
@@ -551,6 +573,7 @@ export function ResultTable({
       setValueFilterTypes({});
       setSummarySelectedColumns(new Set());
       setSummarySelectedSubValues({});
+      setSummaryExcludedSubValues({});
       setDraftSummaryColumns(new Set());
       setDraftSummarySubValues({});
       setSummaryColSearch("");
@@ -735,7 +758,11 @@ export function ResultTable({
         const sortedEntries = Array.from(countsMap.entries()).sort((a, b) => b[1] - a[1]);
         sortedEntries.forEach(([val, count]) => {
           const subValSet = summarySelectedSubValues[col.name];
-          if (!subValSet || subValSet.size === 0 || subValSet.has(val)) {
+          const excValSet = summaryExcludedSubValues[col.name];
+          if (
+            (!subValSet || subValSet.size === 0 || subValSet.has(val)) &&
+            (!excValSet || !excValSet.has(val))
+          ) {
             list.push({
               primaryCol: col.name,
               primaryVal: val,
@@ -761,7 +788,8 @@ export function ResultTable({
         const rawVal = row[idx];
         const val = rawVal === null || rawVal === undefined ? "" : String(rawVal);
         const subSet = summarySelectedSubValues[name];
-        if (subSet && subSet.size > 0 && !subSet.has(val)) {
+        const excSet = summaryExcludedSubValues[name];
+        if ((subSet && subSet.size > 0 && !subSet.has(val)) || (excSet && excSet.has(val))) {
           return;
         }
       }
@@ -786,7 +814,13 @@ export function ResultTable({
     });
 
     return Array.from(tupleMap.values()).sort((a, b) => b.count - a.count);
-  }, [table.columns, summarySourceRows, selectedColsList, summarySelectedSubValues]);
+  }, [table.columns, summarySourceRows, selectedColsList, summarySelectedSubValues, summaryExcludedSubValues]);
+
+  const activeSummarySubFiltersCount = useMemo(() => {
+    const inc = Object.values(summarySelectedSubValues).reduce((acc, set) => acc + (set ? set.size : 0), 0);
+    const exc = Object.values(summaryExcludedSubValues).reduce((acc, set) => acc + (set ? set.size : 0), 0);
+    return inc + exc;
+  }, [summarySelectedSubValues, summaryExcludedSubValues]);
 
   const sortedSummarizedData = useMemo(() => {
     if (!summarySortColumn || !summarySortDirection) return summarizedData;
@@ -839,6 +873,21 @@ export function ResultTable({
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
   const pageRows = rows.slice(page * pageSize, page * pageSize + pageSize);
 
+  useEffect(() => {
+    const updateScrollWidth = () => {
+      const bodyEl = tableBodyRef.current;
+      const tblEl = tableElRef.current;
+      const nextWidth = tblEl?.scrollWidth || bodyEl?.scrollWidth || 0;
+      setTableScrollWidth(nextWidth);
+    };
+    updateScrollWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateScrollWidth);
+    if (tableBodyRef.current) ro.observe(tableBodyRef.current);
+    if (tableElRef.current) ro.observe(tableElRef.current);
+    return () => ro.disconnect();
+  }, [orderedVisibleColumns, columnWidths, pageRows.length, globalWrapText, wrappedColumns, wrappedRows]);
+
   function toggleColumn(columnName: string) {
     setVisibleColumns((current) =>
       current.includes(columnName)
@@ -852,7 +901,7 @@ export function ResultTable({
       .filter((c) => visibleColumns.includes(c.name))
       .sort((a, b) => orderedVisibleColumns.indexOf(a.name) - orderedVisibleColumns.indexOf(b.name));
 
-    const csv = toCsv(orderedCols, rows, useLocalTime);
+    const csv = toCsv(orderedCols, rows, timezoneMode);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -1088,15 +1137,30 @@ export function ResultTable({
               placeholder="Search rows..."
             />
           </label>
-          <button
+          <div
             className="icon-button"
-            onClick={() => setUseLocalTime(!useLocalTime)}
-            title="Toggle timezone"
-            style={{ width: "auto", padding: "6px 12px", height: "36px", fontSize: "12px", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "6px" }}
+            style={{ width: "auto", padding: "0 10px", height: "36px", fontSize: "12px", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "6px" }}
           >
             <Clock size={15} />
-            <span>{useLocalTime ? "Local Time" : "UTC Time"}</span>
-          </button>
+            <select
+              aria-label="Toggle timezone"
+              title="Toggle timezone"
+              value={timezoneMode}
+              onChange={(e) => setTimezoneMode(e.target.value as TimezoneMode)}
+              className="transparent-select"
+              style={{
+                color: "var(--color-text-primary)",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+                paddingRight: "4px"
+              }}
+            >
+              <option value="local">Local Time</option>
+              <option value="utc">UTC Time</option>
+              <option value="ist">IST (UTC+5:30)</option>
+            </select>
+          </div>
           <button
             className="icon-button"
             onClick={() => setGlobalWrapText(!globalWrapText)}
@@ -1151,9 +1215,18 @@ export function ResultTable({
         </div>
       </details>
 
+      <div
+        ref={topScrollRef}
+        className="table-top-scrollbar"
+        onScroll={handleTopScroll}
+        aria-label="Primary result top horizontal scrollbar"
+      >
+        <div style={{ width: `${tableScrollWidth}px`, height: "1px" }} />
+      </div>
+
       <div className="table-container-outer">
-        <div className="table-body-wrap" ref={tableBodyRef}>
-          <table style={{ width: "max-content", minWidth: "100%" }}>
+        <div className="table-body-wrap" ref={tableBodyRef} onScroll={handleBodyScroll}>
+          <table ref={tableElRef} style={{ width: "max-content", minWidth: "100%" }}>
             <thead>
               <tr>
                 {orderedVisibleColumns.map((colName) => {
@@ -1227,7 +1300,7 @@ export function ResultTable({
                         const width = columnWidths[colName] ?? getDefaultColumnWidth(colName);
                         const isColWrapped = wrappedColumns.has(colName);
                         const isCellWrapped = globalWrapText || isColWrapped || isRowWrapped;
-                        const formattedText = formatCell(cellVal, useLocalTime);
+                        const formattedText = formatCell(cellVal, timezoneMode);
 
                         const rawStr = cellVal === null || cellVal === undefined ? "" : String(cellVal);
 
@@ -1239,7 +1312,7 @@ export function ResultTable({
                               e.stopPropagation();
                               const rowJson: Record<string, unknown> = {};
                               table.columns.forEach((c, idx) => {
-                                rowJson[c.name] = formatCell(row[idx], useLocalTime);
+                                rowJson[c.name] = formatCell(row[idx], timezoneMode);
                               });
                               setContextMenu({
                                 x: e.clientX,
@@ -1741,28 +1814,52 @@ export function ResultTable({
                 : "0 filter applied"}
             </span>
           </span>
-          {activeValueFiltersCount > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedValueFilters({});
-                setExcludedValueFilters({});
-                setPage(0);
-              }}
-              style={{
-                background: "rgba(220, 38, 38, 0.08)",
-                border: "1px solid rgba(220, 38, 38, 0.3)",
-                color: "#dc2626",
-                fontSize: "11px",
-                fontWeight: 600,
-                padding: "3px 8px",
-                borderRadius: "6px",
-                cursor: "pointer"
-              }}
-            >
-              Clear Primary Filters
-            </button>
-          )}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {activeValueFiltersCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedValueFilters({});
+                  setExcludedValueFilters({});
+                  setPage(0);
+                }}
+                style={{
+                  background: "rgba(220, 38, 38, 0.08)",
+                  border: "1px solid rgba(220, 38, 38, 0.3)",
+                  color: "#dc2626",
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  padding: "3px 8px",
+                  borderRadius: "6px",
+                  cursor: "pointer"
+                }}
+              >
+                Clear Primary Filters
+              </button>
+            )}
+            {activeSummarySubFiltersCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSummarySelectedSubValues({});
+                  setSummaryExcludedSubValues({});
+                  setSummaryPage(0);
+                }}
+                style={{
+                  background: "rgba(220, 38, 38, 0.08)",
+                  border: "1px solid rgba(220, 38, 38, 0.3)",
+                  color: "#dc2626",
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  padding: "3px 8px",
+                  borderRadius: "6px",
+                  cursor: "pointer"
+                }}
+              >
+                Clear Summary Filters ({activeSummarySubFiltersCount})
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="table-container-outer">
@@ -2129,70 +2226,103 @@ export function ResultTable({
         </div>
       </article>
 
-      {contextMenu && (
-        <CellContextMenu
-          menu={contextMenu}
-          onClose={() => setContextMenu(null)}
-          onCopyValue={() => void copyTextToClipboard(contextMenu.displayValue, "Copied cell value to clipboard")}
-          onCopyColumnName={() => void copyTextToClipboard(contextMenu.colName, `Copied column "${contextMenu.colName}"`)}
-          onCopyRowJson={() =>
-            void copyTextToClipboard(JSON.stringify(contextMenu.rowJson, null, 2), "Copied row as JSON")
-          }
-          onFilterInclude={
-            contextMenu.filterColName
-              ? () => {
-                  const col = contextMenu.filterColName!;
-                  const val = contextMenu.filterValue ?? contextMenu.rawValue;
-                  setSelectedValueFilters((prev) => ({
-                    ...prev,
-                    [col]: new Set([val])
-                  }));
-                  setExcludedValueFilters((prev) => {
-                    if (!prev[col]) return prev;
-                    const next = { ...prev };
-                    delete next[col];
-                    return next;
-                  });
-                  setPage(0);
-                }
-              : undefined
-          }
-          onFilterExclude={
-            contextMenu.filterColName
-              ? () => {
-                  const col = contextMenu.filterColName!;
-                  const val = contextMenu.filterValue ?? contextMenu.rawValue;
-                  setExcludedValueFilters((prev) => {
-                    const nextSet = new Set(prev[col] || []);
-                    nextSet.add(val);
-                    return { ...prev, [col]: nextSet };
-                  });
-                  setSelectedValueFilters((prev) => {
-                    if (!prev[col]?.has(val)) return prev;
-                    const nextSet = new Set(prev[col]);
-                    nextSet.delete(val);
-                    return { ...prev, [col]: nextSet };
-                  });
-                  setPage(0);
-                }
-              : undefined
-          }
-          onToggleWrap={() => {
-            if (contextMenu.tableKind === "primary") {
-              toggleRowWrap(contextMenu.rowIndex);
-            } else {
-              toggleSummaryColWrap(contextMenu.colName);
+      {contextMenu &&
+        createPortal(
+          <CellContextMenu
+            menu={contextMenu}
+            onClose={() => setContextMenu(null)}
+            onCopyValue={() => void copyTextToClipboard(contextMenu.displayValue, "Copied cell value to clipboard")}
+            onCopyColumnName={() => void copyTextToClipboard(contextMenu.colName, `Copied column "${contextMenu.colName}"`)}
+            onCopyRowJson={() =>
+              void copyTextToClipboard(JSON.stringify(contextMenu.rowJson, null, 2), "Copied row as JSON")
             }
-          }}
-        />
-      )}
+            onFilterInclude={
+              contextMenu.filterColName
+                ? () => {
+                    const col = contextMenu.filterColName!;
+                    const val = contextMenu.filterValue ?? contextMenu.rawValue;
+                    if (contextMenu.tableKind === "summary") {
+                      setSummarySelectedSubValues((prev) => ({
+                        ...prev,
+                        [col]: new Set([val])
+                      }));
+                      setSummaryExcludedSubValues((prev) => {
+                        if (!prev[col]) return prev;
+                        const next = { ...prev };
+                        delete next[col];
+                        return next;
+                      });
+                      setSummaryPage(0);
+                    } else {
+                      setSelectedValueFilters((prev) => ({
+                        ...prev,
+                        [col]: new Set([val])
+                      }));
+                      setExcludedValueFilters((prev) => {
+                        if (!prev[col]) return prev;
+                        const next = { ...prev };
+                        delete next[col];
+                        return next;
+                      });
+                      setPage(0);
+                    }
+                  }
+                : undefined
+            }
+            onFilterExclude={
+              contextMenu.filterColName
+                ? () => {
+                    const col = contextMenu.filterColName!;
+                    const val = contextMenu.filterValue ?? contextMenu.rawValue;
+                    if (contextMenu.tableKind === "summary") {
+                      setSummaryExcludedSubValues((prev) => {
+                        const nextSet = new Set(prev[col] || []);
+                        nextSet.add(val);
+                        return { ...prev, [col]: nextSet };
+                      });
+                      setSummarySelectedSubValues((prev) => {
+                        if (!prev[col]?.has(val)) return prev;
+                        const nextSet = new Set(prev[col]);
+                        nextSet.delete(val);
+                        return { ...prev, [col]: nextSet };
+                      });
+                      setSummaryPage(0);
+                    } else {
+                      setExcludedValueFilters((prev) => {
+                        const nextSet = new Set(prev[col] || []);
+                        nextSet.add(val);
+                        return { ...prev, [col]: nextSet };
+                      });
+                      setSelectedValueFilters((prev) => {
+                        if (!prev[col]?.has(val)) return prev;
+                        const nextSet = new Set(prev[col]);
+                        nextSet.delete(val);
+                        return { ...prev, [col]: nextSet };
+                      });
+                      setPage(0);
+                    }
+                  }
+                : undefined
+            }
+            onToggleWrap={() => {
+              if (contextMenu.tableKind === "primary") {
+                toggleRowWrap(contextMenu.rowIndex);
+              } else {
+                toggleSummaryColWrap(contextMenu.colName);
+              }
+            }}
+          />,
+          document.body
+        )}
 
-      {copyToast && (
-        <div className="copy-toast" role="status" aria-live="polite">
-          <Check size={14} />
-          <span>{copyToast}</span>
-        </div>
-      )}
+      {copyToast &&
+        createPortal(
+          <div className="copy-toast" role="status" aria-live="polite">
+            <Check size={14} />
+            <span>{copyToast}</span>
+          </div>,
+          document.body
+        )}
     </article>
   );
 }

@@ -14,9 +14,27 @@ spec:
       labels:
         app: redis-logapp
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: redis-logapp
         image: redis:7-alpine
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: redis-data
+          mountPath: /data
         command:
           - redis-server
           - "--maxmemory"
@@ -49,6 +67,9 @@ spec:
             - ping
           initialDelaySeconds: 10
           periodSeconds: 15
+      volumes:
+      - name: redis-data
+        emptyDir: {}
 
 ---
 apiVersion: v1

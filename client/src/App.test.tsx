@@ -279,12 +279,23 @@ describe("App", () => {
       expect(screen.getByText("PrimaryResult")).toBeInTheDocument();
     });
 
-    // Verify the Local Time toggle button shows "Local Time" by default
-    expect(screen.getByTitle("Toggle timezone")).toHaveTextContent("Local Time");
+    // Verify the Local Time selector defaults to "local" ("Local Time")
+    const tzSelect = screen.getByTitle("Toggle timezone") as HTMLSelectElement;
+    expect(tzSelect.value).toBe("local");
 
     // Verify that the formatted timestamp matches the local time string
     const expectedLocal = new Date("2026-07-16T02:18:57Z").toLocaleString();
     expect(screen.getByRole("cell", { name: expectedLocal })).toBeInTheDocument();
+
+    // Switch to IST (Asia/Kolkata)
+    fireEvent.change(tzSelect, { target: { value: "ist" } });
+    const expectedIst = new Date("2026-07-16T02:18:57Z").toLocaleString(undefined, { timeZone: "Asia/Kolkata" });
+    expect(screen.getByRole("cell", { name: expectedIst })).toBeInTheDocument();
+
+    // Switch to UTC
+    fireEvent.change(tzSelect, { target: { value: "utc" } });
+    const expectedUtc = new Date("2026-07-16T02:18:57Z").toLocaleString(undefined, { timeZone: "UTC" });
+    expect(screen.getByRole("cell", { name: expectedUtc })).toBeInTheDocument();
   });
 
   it("supports multiple subscriptions with filtering and badges", async () => {
@@ -585,8 +596,8 @@ describe("App", () => {
       []
     );
     expect(queryWithoutFilter).not.toContain('Resource == "my-afd-resource"');
-    // Verify Project Columns dropdown button displays 10 / 10 and not 11 / 10
-    expect(screen.getByText(/Project Columns \(10 \/ 10\)/i)).toBeInTheDocument();
+    // Verify Project Columns dropdown button displays 13 / 13 and not 14 / 13
+    expect(screen.getByText(/Project Columns \(13 \/ 13\)/i)).toBeInTheDocument();
 
     // Verify parseProjectedColumnNames properly ignores commas inside parentheses like coalesce(Country, "Unknown")
     expect(parseProjectedColumnNames('TimeGenerated, Country = coalesce(Country, "Unknown"), socketIP_s')).toEqual([
@@ -603,7 +614,7 @@ describe("App", () => {
     fireEvent.click(trackingRefCheckbox);
 
     // Verify let wafBlocks is completely intact with its semicolon and not replaced
-    expect(textarea.value).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    expect(textarea.value).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;\nlet accessLogs = AzureDiagnostics');
     // Verify outer project is after the join
     expect(textarea.value).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project/);
     expect(textarea.value).not.toContain("Country = coalesce(Count\nlet accessLogs");
@@ -613,7 +624,7 @@ describe("App", () => {
     fireEvent.click(socketIpCheckbox);
 
     // Verify let wafBlocks STILL has its semicolon and internal project intact
-    expect(textarea.value).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    expect(textarea.value).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;\nlet accessLogs = AzureDiagnostics');
     // Verify outer project does not contain trackingReference_s or socketIP_s
     const lastProject = textarea.value.slice(textarea.value.lastIndexOf("| project"));
     expect(lastProject).not.toContain("trackingReference_s");
@@ -630,14 +641,14 @@ describe("App", () => {
 
     // 1. Deselect all columns
     const emptyQuery = updateQueryProjectColumns(initialQuery, afdPreset, new Set());
-    expect(emptyQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    expect(emptyQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;\nlet accessLogs = AzureDiagnostics');
     // No outer project clause
     expect(emptyQuery).not.toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project/);
 
     // 2. Select columns back (e.g. host_s, action_s)
     const reselectedQuery = updateQueryProjectColumns(emptyQuery, afdPreset, new Set(["host_s", "action_s"]));
     // let wafBlocks MUST remain untouched
-    expect(reselectedQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    expect(reselectedQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;\nlet accessLogs = AzureDiagnostics');
     // Outer project must be at the end after the join
     expect(reselectedQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project \n    host_s, \n    action_s/);
   });
@@ -667,7 +678,7 @@ wafBlocks
     const fixedQuery = updateQueryProjectColumns(corruptedQuery, afdPreset, new Set(["host_s", "action_s"]));
 
     // Must have restored the canonical wafBlocks semicolon
-    expect(fixedQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s;\nlet accessLogs = AzureDiagnostics');
+    expect(fixedQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;\nlet accessLogs = AzureDiagnostics');
     // Misplaced project inside wafBlocks must be gone
     expect(fixedQuery).not.toContain("Country = coalesce(Country, \"Unknown\")\nlet accessLogs");
     // Outer project must be cleanly positioned after the join

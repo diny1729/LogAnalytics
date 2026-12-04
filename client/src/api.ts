@@ -87,6 +87,7 @@ export async function runQuery(args: {
   query: string;
   timespan: string;
   workspaceId?: string;
+  targetType?: "workspace" | "appinsights";
   filters: Array<{ id: string; enabled: boolean }>;
   maxRows?: number;
   token?: string;
@@ -103,6 +104,7 @@ export async function runQuery(args: {
       query: args.query,
       timespan: args.timespan,
       workspaceId: args.workspaceId,
+      targetType: args.targetType || "workspace",
       filters: args.filters,
       maxRows: args.maxRows
     })
@@ -120,10 +122,11 @@ export async function sendChatMessage(messages: { role: "system" | "user" | "ass
 export type AzureWorkspace = {
   id: string;
   name: string;
-  customerId: string; // The UUID used for Log Analytics querying
+  customerId: string; // Workspace CustomerId or Application Insights AppId
   subscriptionId?: string;
   subscriptionName?: string;
   resourceGroup?: string;
+  resourceKind?: "workspace" | "appinsights";
 };
 
 export async function fetchUserWorkspaces(accessToken: string): Promise<AzureWorkspace[]> {
@@ -132,14 +135,17 @@ export async function fetchUserWorkspaces(accessToken: string): Promise<AzureWor
   // Join Resources with ResourceContainers to resolve human-readable subscription names across all subscriptions
   const query = `
     Resources
-    | where type =~ 'microsoft.operationalinsights/workspaces'
-    | project id, name, customerId = tostring(properties.customerId), subscriptionId, resourceGroup
+    | where type =~ 'microsoft.operationalinsights/workspaces' or type =~ 'microsoft.insights/components'
+    | extend resourceKind = iff(type =~ 'microsoft.insights/components', 'appinsights', 'workspace'),
+             customerId = coalesce(tostring(properties.customerId), tostring(properties.AppId))
+    | where isnotempty(customerId)
+    | project id, name, customerId, subscriptionId, resourceGroup, resourceKind
     | join kind=leftouter (
         ResourceContainers
         | where type =~ 'microsoft.resources/subscriptions'
         | project subscriptionId, subscriptionName = name
     ) on subscriptionId
-    | project id, name, customerId, subscriptionId, subscriptionName = coalesce(subscriptionName, subscriptionId), resourceGroup
+    | project id, name, customerId, subscriptionId, subscriptionName = coalesce(subscriptionName, subscriptionId), resourceGroup, resourceKind
   `;
 
   try {
@@ -166,7 +172,8 @@ export async function fetchUserWorkspaces(accessToken: string): Promise<AzureWor
         customerId: row.customerId || row[2],
         subscriptionId: row.subscriptionId || row[3] || undefined,
         subscriptionName: row.subscriptionName || row[4] || undefined,
-        resourceGroup: row.resourceGroup || row[5] || undefined
+        resourceGroup: row.resourceGroup || row[5] || undefined,
+        resourceKind: (row.resourceKind || row[6]) === "appinsights" ? "appinsights" : "workspace"
       }));
     }
   } catch (e) {
@@ -176,8 +183,11 @@ export async function fetchUserWorkspaces(accessToken: string): Promise<AzureWor
   // Fallback to simpler query if ResourceContainers join failed
   const fallbackQuery = `
     Resources
-    | where type =~ 'microsoft.operationalinsights/workspaces'
-    | project id, name, customerId = tostring(properties.customerId), subscriptionId, resourceGroup
+    | where type =~ 'microsoft.operationalinsights/workspaces' or type =~ 'microsoft.insights/components'
+    | extend resourceKind = iff(type =~ 'microsoft.insights/components', 'appinsights', 'workspace'),
+             customerId = coalesce(tostring(properties.customerId), tostring(properties.AppId))
+    | where isnotempty(customerId)
+    | project id, name, customerId, subscriptionId, resourceGroup, resourceKind
   `;
 
   const fallbackResponse = await fetch(url, {
@@ -206,7 +216,8 @@ export async function fetchUserWorkspaces(accessToken: string): Promise<AzureWor
     customerId: row.customerId || row[2],
     subscriptionId: row.subscriptionId || row[3] || undefined,
     subscriptionName: row.subscriptionId || row[3] || undefined,
-    resourceGroup: row.resourceGroup || row[4] || undefined
+    resourceGroup: row.resourceGroup || row[4] || undefined,
+    resourceKind: (row.resourceKind || row[5]) === "appinsights" ? "appinsights" : "workspace"
   }));
 }
 

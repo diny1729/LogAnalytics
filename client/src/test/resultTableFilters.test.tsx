@@ -267,5 +267,121 @@ describe("ResultTable right-click cell context menu", () => {
     fireEvent.click(within(screen.getByRole("menu", { name: "Cell actions" })).getByText("Copy Cell Value"));
     expect(writeTextMock).toHaveBeenCalledWith("api.contoso.com");
   });
+
+  it("renders synchronized top and bottom horizontal scrollbars for PrimaryResult", () => {
+    const sampleTable: QueryTable = {
+      name: "PrimaryResult",
+      columns: [
+        { name: "TimeGenerated", type: "datetime" },
+        { name: "host_s", type: "string" },
+        { name: "requestUri_s", type: "string" }
+      ],
+      rows: [["2026-11-30T12:00:00Z", "example.com", "/api/v1/test"]]
+    };
+
+    const { container } = render(<ResultTable table={sampleTable} workspaceId="ws-scroll" />);
+    const topScroll = screen.getByLabelText("Primary result top horizontal scrollbar");
+    const bodyWrap = container.querySelector(".table-body-wrap") as HTMLDivElement;
+
+    expect(topScroll).toBeInTheDocument();
+    expect(bodyWrap).toBeInTheDocument();
+
+    // Top scrollbar -> syncs bottom body wrap
+    topScroll.scrollLeft = 240;
+    fireEvent.scroll(topScroll);
+    expect(bodyWrap.scrollLeft).toBe(240);
+
+    // Bottom body wrap -> syncs top scrollbar
+    bodyWrap.scrollLeft = 115;
+    fireEvent.scroll(bodyWrap);
+    expect(topScroll.scrollLeft).toBe(115);
+  });
+
+  it("portals context menu to document.body and filters Summary table independently from PrimaryResult", () => {
+    const sampleTable: QueryTable = {
+      name: "PrimaryResult",
+      columns: [
+        { name: "host_s", type: "string" },
+        { name: "Client_IP", type: "string" }
+      ],
+      rows: [
+        ["host-a.example.com", "10.0.0.1"],
+        ["host-b.example.com", "10.0.0.2"]
+      ]
+    };
+
+    const { container } = render(<ResultTable table={sampleTable} workspaceId="ws-summary-ctx" />);
+    const tables = screen.getAllByRole("table");
+    const primaryTbody = tables[0].querySelector("tbody")!;
+    const summaryTbody = tables[1].querySelector("tbody")!;
+
+    // Right-click a value in Summarized Column Telemetry
+    const summaryHostA = within(summaryTbody).getByText("host-a.example.com");
+    fireEvent.contextMenu(summaryHostA);
+
+    const menu = screen.getByRole("menu", { name: "Cell actions" });
+    // Portaled to document.body (outside .table-section container)
+    expect(container.contains(menu)).toBe(false);
+    expect(document.body.contains(menu)).toBe(true);
+
+    // Exclude Value in Summary table -> removes host-a from Summary table, keeps PrimaryResult intact
+    fireEvent.click(within(menu).getByText("Exclude Value"));
+    expect(within(summaryTbody).queryByText("host-a.example.com")).not.toBeInTheDocument();
+    expect(within(summaryTbody).getByText("host-b.example.com")).toBeInTheDocument();
+    expect(within(primaryTbody).getByText("host-a.example.com")).toBeInTheDocument();
+    expect(within(primaryTbody).getByText("host-b.example.com")).toBeInTheDocument();
+
+    // Clear Summary Filters restores host-a in Summary table
+    fireEvent.click(screen.getByRole("button", { name: /Clear Summary Filters/i }));
+    expect(within(summaryTbody).getByText("host-a.example.com")).toBeInTheDocument();
+  });
+
+  it("dynamically expands customDimensions JSON keys into visible columns", () => {
+    const tracesTable: QueryTable = {
+      name: "PrimaryResult",
+      columns: [
+        { name: "timestamp", type: "datetime" },
+        { name: "cloud_RoleInstance", type: "string" },
+        { name: "message", type: "string" },
+        { name: "customDimensions", type: "string" }
+      ],
+      rows: [
+        [
+          "2026-12-04T01:22:16Z",
+          "sdc-backend-app-prod-nv-57dfbf9b9d-j8rj2",
+          "NV PROD: spotterNewKpiScreen",
+          '{"userName":"MeaganJ","whId":"990"}'
+        ],
+        [
+          "2026-12-04T00:57:22Z",
+          "webjob-instance-01",
+          "Checking email for SiteId : CAL1",
+          '{"SiteId":"CAL1","CategoryName":"ByDashboardModule"}'
+        ]
+      ]
+    };
+
+    render(
+      <ResultTable
+        table={tracesTable}
+        query={"traces\n| project timestamp, cloud_RoleInstance, message, customDimensions"}
+        workspaceId="ai-app-01"
+      />
+    );
+
+    const tables = screen.getAllByRole("table");
+    const primaryThead = tables[0].querySelector("thead")!;
+    const primaryTbody = tables[0].querySelector("tbody")!;
+
+    expect(within(primaryThead).getByText("cloud_RoleInstance")).toBeInTheDocument();
+    expect(within(primaryThead).getByText("customDimensions.userName")).toBeInTheDocument();
+    expect(within(primaryThead).getByText("customDimensions.whId")).toBeInTheDocument();
+    expect(within(primaryThead).getByText("customDimensions.SiteId")).toBeInTheDocument();
+    expect(within(primaryThead).getByText("customDimensions.CategoryName")).toBeInTheDocument();
+
+    expect(within(primaryTbody).getByText("MeaganJ")).toBeInTheDocument();
+    expect(within(primaryTbody).getByText("990")).toBeInTheDocument();
+    expect(within(primaryTbody).getByText("CAL1")).toBeInTheDocument();
+  });
 });
 

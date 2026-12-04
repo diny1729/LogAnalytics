@@ -151,3 +151,58 @@ function toQueryTable(table: LogsTable, maxRows: number = 1000): QueryTable {
     rows: table.rows.slice(0, maxRows)
   };
 }
+
+/**
+ * Executes a KQL query directly against an Application Insights resource via api.applicationinsights.io.
+ */
+export async function queryApplicationInsightsLogs(args: {
+  appId: string;
+  query: string;
+  timespan: string;
+  maxRows?: number;
+}): Promise<QueryResponse> {
+  const effectiveMaxRows = Math.min(
+    args.maxRows && args.maxRows > 0 ? args.maxRows : 1000,
+    config.QUERY_MAX_ROWS
+  );
+  const queryWithLimit = ensureQueryRowLimit(args.query, effectiveMaxRows);
+
+  const tokenResp = await credential.getToken("https://api.applicationinsights.io/.default");
+  if (!tokenResp?.token) {
+    throw new Error("Azure Authentication Failed: Unable to acquire token for https://api.applicationinsights.io/.default.");
+  }
+
+  const url = `https://api.applicationinsights.io/v1/apps/${encodeURIComponent(args.appId)}/query`;
+  const timeoutSec = Math.ceil(config.QUERY_TIMEOUT_MS / 1000);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${tokenResp.token}`,
+      "Content-Type": "application/json",
+      Prefer: `wait=${timeoutSec}`
+    },
+    body: JSON.stringify({
+      query: queryWithLimit,
+      timespan: args.timespan
+    })
+  });
+
+  const payload = await response.json().catch(() => ({})) as any;
+  if (!response.ok) {
+    const errMsg = payload?.error?.innererror?.message || payload?.error?.message || `HTTP ${response.status}`;
+    throw new Error(`Application Insights query failed: ${errMsg}`);
+  }
+
+  const tables: QueryTable[] = Array.isArray(payload?.tables)
+    ? payload.tables.map((t: any) => ({
+        name: t.name || "PrimaryResult",
+        columns: Array.isArray(t.columns)
+          ? t.columns.map((c: any) => ({ name: String(c.name || ""), type: String(c.type || "string") }))
+          : [],
+        rows: Array.isArray(t.rows) ? t.rows.slice(0, effectiveMaxRows) : []
+      }))
+    : [];
+
+  console.log(`✅ [Application Insights Query Succeeded] AppId: ${args.appId} | Timespan: ${args.timespan} | Max Rows: ${effectiveMaxRows} | Tables Returned: ${tables.length}`);
+  return { tables };
+}

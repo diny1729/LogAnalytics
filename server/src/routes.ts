@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { config } from "./config.js";
 import { applyFilterSelections, assertSafeKql, parseFilters } from "./kql.js";
-import { queryWorkspaceLogs } from "./logAnalytics.js";
+import { queryApplicationInsightsLogs, queryWorkspaceLogs } from "./logAnalytics.js";
 import { generateChatResponse } from "./chat.js";
 import { parseWorkspaceEntries } from "./workspaceConfig.js";
 import { generateQueryCacheKey, getCachedQueryResult, setCachedQueryResult, clearUserCache, getRedisStatus } from "./redis.js";
@@ -20,6 +20,7 @@ const filterSelectionSchema = z.object({
 
 const queryBodySchema = z.object({
   workspaceId: z.string().min(1).max(256).optional(),
+  targetType: z.enum(["workspace", "appinsights"]).default("workspace"),
   query: z.string().min(1).max(config.QUERY_MAX_LENGTH),
   timespan: z.string().min(2).max(64).default("PT24H"),
   filters: z.array(filterSelectionSchema).default([]),
@@ -38,7 +39,15 @@ router.get("/health", (_request, response) => {
 
 router.get("/workspaces", (_request, response) => {
   const envWorkspaces = process.env.VITE_WORKSPACES || config.VITE_WORKSPACES || "";
-  const list = parseWorkspaceEntries(envWorkspaces);
+  const list: Array<ReturnType<typeof parseWorkspaceEntries>[number] & { resourceKind: "workspace" | "appinsights" }> =
+    parseWorkspaceEntries(envWorkspaces).map((w) => ({ ...w, resourceKind: "workspace" as const }));
+
+  const envAppInsights = process.env.VITE_APP_INSIGHTS || "";
+  if (envAppInsights.trim()) {
+    parseWorkspaceEntries(envAppInsights).forEach((ai) => {
+      list.push({ ...ai, resourceKind: "appinsights" as const });
+    });
+  }
 
   const defaultWs = process.env.LOG_ANALYTICS_WORKSPACE_ID || config.LOG_ANALYTICS_WORKSPACE_ID;
   if (defaultWs && defaultWs.trim() && !list.some(w => w.customerId === defaultWs.trim())) {
@@ -46,7 +55,8 @@ router.get("/workspaces", (_request, response) => {
       id: defaultWs.trim(),
       name: "Default Workspace",
       customerId: defaultWs.trim(),
-      subscriptionName: "Default Subscription"
+      subscriptionName: "Default Subscription",
+      resourceKind: "workspace"
     });
   }
 
@@ -82,7 +92,7 @@ router.post("/query", async (request, response, next) => {
     assertSafeKql(query, config.QUERY_MAX_LENGTH);
 
     const cacheKey = generateQueryCacheKey({
-      workspaceId,
+      workspaceId: `${body.targetType}:${workspaceId}`,
       query,
       timespan: body.timespan,
       maxRows: body.maxRows,
@@ -99,13 +109,20 @@ router.post("/query", async (request, response, next) => {
       return;
     }
 
-    const result = await queryWorkspaceLogs({
-      workspaceId,
-      query,
-      timespan: body.timespan,
-      maxRows: body.maxRows,
-      userToken: token
-    });
+    const result = body.targetType === "appinsights"
+      ? await queryApplicationInsightsLogs({
+          appId: workspaceId,
+          query,
+          timespan: body.timespan,
+          maxRows: body.maxRows
+        })
+      : await queryWorkspaceLogs({
+          workspaceId,
+          query,
+          timespan: body.timespan,
+          maxRows: body.maxRows,
+          userToken: token
+        });
 
     if (result && result.tables && result.tables.length > 0 && !result.partialError) {
       setCachedQueryResult(cacheKey, result).catch(() => {});

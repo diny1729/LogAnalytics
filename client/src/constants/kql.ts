@@ -1,6 +1,10 @@
 export const VALID_KQL_OPERATORS = new Set([
   "where",
   "project",
+  "project-away",
+  "project-keep",
+  "project-rename",
+  "project-reorder",
   "extend",
   "summarize",
   "order",
@@ -11,16 +15,21 @@ export const VALID_KQL_OPERATORS = new Set([
   "distinct",
   "render",
   "top",
+  "top-nested",
   "join",
   "lookup",
   "union",
   "parse",
   "evaluate",
   "mv-expand",
+  "mv-apply",
+  "make-series",
   "facet",
   "reduce",
   "sample",
-  "serialize"
+  "serialize",
+  "as",
+  "getschema"
 ]);
 
 export const BASE_KQL_SUGGESTIONS: {

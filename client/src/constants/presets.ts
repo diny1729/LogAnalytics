@@ -36,7 +36,7 @@ export const PRESETS: PresetQuery[] = [
       { label: "timeTaken_d", clause: '| where timeTaken_d > 0' },
       { label: "clientCountry_s", clause: '| where clientCountry_s == ""' },
     ],
-    projectColumns: ["TimeGenerated", "Resource", "hostName_s", "httpStatusDetails_s", "requestUri_s", "clientIp_s", "socketIp_s", "originName_s", "ErrorInfo_s", "originUrl_s", "routingRuleName_s", "timeTaken_d", "clientCountry_s"],
+    projectColumns: ["TimeGenerated", "Resource", "hostName_s", "httpStatusDetails_s", "requestUri_s", "clientIp_s", "socketIp_s", "originName_s", "ErrorInfo_s", "originUrl_s", "routingRuleName_s", "timeTaken_d", "clientCountry_s", "pop_s", "requestProtocol_s", "cacheStatus_s", "endpoint_s", "referer_s", "userAgent_s"],
     dynamicFilters: [
       { label: "AFD Resource Name", field: "Resource", clauseTemplate: (val) => formatFilterClause("Resource", val) },
       { label: "DNS Name (hostName_s)", field: "hostName_s", clauseTemplate: (val) => formatFilterClause("hostName_s", val) }
@@ -49,7 +49,7 @@ export const PRESETS: PresetQuery[] = [
     baseQuery: `let wafBlocks = AzureDiagnostics
     | where Category =~ "FrontDoorWebApplicationFirewallLog"
     | where action_s =~ "Block"
-    | project TimeGenerated, Resource, host_s, action_s, ruleName_s, requestUri_s, Client_IP = clientIP_s, trackingReference_s, socketIP_s;
+    | project TimeGenerated, Resource, host_s, action_s, ruleName_s, requestUri_s, Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;
 let accessLogs = AzureDiagnostics
     | where Category =~ "FrontDoorAccessLog"
     | where isnotempty(trackingReference_s)
@@ -78,7 +78,10 @@ wafBlocks
       "Client_IP",
       "Country",
       "trackingReference_s",
-      "socketIP_s"
+      "socketIP_s",
+      "details_data_s",
+      "details_matches_s",
+      "details_msg_s"
     ],
     columnExpressions: {
       Country: 'Country = coalesce(Country, "Unknown")'
@@ -639,11 +642,182 @@ wafBlocks
       { label: "Resource Group", field: "ResourceGroup", clauseTemplate: (val) => formatFilterClause("ResourceGroup", val) },
       { label: "Computer", field: "Computer", clauseTemplate: (val) => formatFilterClause("Computer", val) }
     ]
+  },
+  {
+    id: "anamoly-allowed",
+    name: "Anamoly allowed",
+    description: "Front Door WAF Anomaly actions joined with Front Door Access logs for HTTP status, method, country, and user agent",
+    baseQuery: `let wafEvents = AzureDiagnostics
+| where Category == "FrontDoorWebApplicationFirewallLog"
+| where action_s contains "Anomaly"
+| project WAF_Time=TimeGenerated, Resource, JoinKey=tolower(trackingReference_s), Client_Ip=clientIP_s, host_s, requestUri_s, action_s, ruleName_s, details_msg_s;
+let afdAccess = AzureDiagnostics
+| where Category == "FrontDoorAccessLog"
+| project Access_Time=TimeGenerated, JoinKey=tolower(trackingReference_s), httpStatusDetails_s, httpMethod_s, clientCountry_s, userAgent_s;
+wafEvents
+| join kind=leftouter afdAccess on JoinKey
+| project-away JoinKey, JoinKey1
+| order by WAF_Time desc`,
+    dynamicFilterBaseQuery: 'AzureDiagnostics\n| where Category == "FrontDoorWebApplicationFirewallLog"',
+    options: [
+      { label: "WAF_Time", clause: '| where WAF_Time > ago(24h)' },
+      { label: "action_s", clause: '| where action_s contains "Anomaly"' },
+      { label: "ruleName_s", clause: '| where ruleName_s == ""' },
+      { label: "requestUri_s", clause: '| where requestUri_s contains ""' },
+      { label: "Client_Ip", clause: '| where Client_Ip == ""' },
+      { label: "details_msg_s", clause: '| where details_msg_s contains ""' },
+      { label: "httpStatusDetails_s", clause: '| where httpStatusDetails_s == ""' },
+      { label: "httpMethod_s", clause: '| where httpMethod_s == ""' },
+      { label: "clientCountry_s", clause: '| where clientCountry_s == ""' },
+      { label: "userAgent_s", clause: '| where userAgent_s contains ""' }
+    ],
+    projectColumns: [
+      "WAF_Time",
+      "Resource",
+      "Client_Ip",
+      "host_s",
+      "requestUri_s",
+      "action_s",
+      "ruleName_s",
+      "details_msg_s",
+      "Access_Time",
+      "httpStatusDetails_s",
+      "httpMethod_s",
+      "clientCountry_s",
+      "userAgent_s"
+    ],
+    dynamicFilters: [
+      { label: "AFD Resource Name", field: "Resource", clauseTemplate: (val) => formatFilterClause("Resource", val) },
+      { label: "DNS Name (host_s)", field: "host_s", clauseTemplate: (val) => formatFilterClause("host_s", val) }
+    ]
+  },
+  {
+    id: "appinsights-traces",
+    name: "App Insights Traces",
+    description: "Application Insights traces with cloud_RoleInstance, operation context, and dynamic customDimensions",
+    baseQuery: `traces
+| order by timestamp desc`,
+    dynamicFilterBaseQuery: "traces",
+    options: [
+      { label: "timestamp", clause: '| where timestamp > ago(24h)' },
+      { label: "cloud_RoleName", clause: '| where cloud_RoleName == ""' },
+      { label: "cloud_RoleInstance", clause: '| where cloud_RoleInstance contains ""' },
+      { label: "severityLevel", clause: '| where severityLevel >= 0' },
+      { label: "message", clause: '| where message contains ""' },
+      { label: "operation_Name", clause: '| where operation_Name contains ""' },
+      { label: "operation_Id", clause: '| where operation_Id == ""' },
+      { label: "customDimensions", clause: '| where customDimensions contains ""' }
+    ],
+    projectColumns: [
+      "timestamp",
+      "cloud_RoleName",
+      "cloud_RoleInstance",
+      "severityLevel",
+      "itemType",
+      "message",
+      "customDimensions",
+      "operation_Name",
+      "operation_Id",
+      "operation_ParentId",
+      "application_Version",
+      "client_Type",
+      "client_OS",
+      "client_IP",
+      "client_City",
+      "client_StateOrProvince",
+      "client_CountryOrRegion",
+      "appId",
+      "appName",
+      "iKey"
+    ],
+    dynamicFilters: [
+      { label: "Cloud Role Name", field: "cloud_RoleName", clauseTemplate: (val) => formatFilterClause("cloud_RoleName", val) },
+      { label: "Cloud Role Instance", field: "cloud_RoleInstance", clauseTemplate: (val) => formatFilterClause("cloud_RoleInstance", val) },
+      { label: "Severity Level", field: "severityLevel", clauseTemplate: (val) => formatFilterClause("severityLevel", val) }
+    ]
+  },
+  {
+    id: "appinsights-exceptions",
+    name: "App Insights Exceptions",
+    description: "Application Insights exceptions with stack messages, cloud_RoleInstance, and dynamic customDimensions",
+    baseQuery: `exceptions
+| order by timestamp desc`,
+    dynamicFilterBaseQuery: "exceptions",
+    options: [
+      { label: "timestamp", clause: '| where timestamp > ago(24h)' },
+      { label: "cloud_RoleName", clause: '| where cloud_RoleName == ""' },
+      { label: "cloud_RoleInstance", clause: '| where cloud_RoleInstance contains ""' },
+      { label: "type", clause: '| where type contains ""' },
+      { label: "outerMessage", clause: '| where outerMessage contains ""' },
+      { label: "severityLevel", clause: '| where severityLevel >= 0' },
+      { label: "operation_Id", clause: '| where operation_Id == ""' }
+    ],
+    projectColumns: [
+      "timestamp",
+      "cloud_RoleName",
+      "cloud_RoleInstance",
+      "type",
+      "outerMessage",
+      "innermostMessage",
+      "problemId",
+      "severityLevel",
+      "customDimensions",
+      "operation_Name",
+      "operation_Id"
+    ],
+    dynamicFilters: [
+      { label: "Cloud Role Name", field: "cloud_RoleName", clauseTemplate: (val) => formatFilterClause("cloud_RoleName", val) },
+      { label: "Cloud Role Instance", field: "cloud_RoleInstance", clauseTemplate: (val) => formatFilterClause("cloud_RoleInstance", val) },
+      { label: "Exception Type", field: "type", clauseTemplate: (val) => formatFilterClause("type", val) }
+    ]
+  },
+  {
+    id: "appinsights-requests",
+    name: "App Insights Requests",
+    description: "Application Insights HTTP requests with response codes, duration, cloud_RoleInstance, and dynamic customDimensions",
+    baseQuery: `requests
+| order by timestamp desc`,
+    dynamicFilterBaseQuery: "requests",
+    options: [
+      { label: "timestamp", clause: '| where timestamp > ago(24h)' },
+      { label: "cloud_RoleName", clause: '| where cloud_RoleName == ""' },
+      { label: "cloud_RoleInstance", clause: '| where cloud_RoleInstance contains ""' },
+      { label: "name", clause: '| where name contains ""' },
+      { label: "url", clause: '| where url contains ""' },
+      { label: "resultCode", clause: '| where resultCode == ""' },
+      { label: "success", clause: '| where success == false' },
+      { label: "duration", clause: '| where duration > 0' },
+      { label: "operation_Id", clause: '| where operation_Id == ""' }
+    ],
+    projectColumns: [
+      "timestamp",
+      "cloud_RoleName",
+      "cloud_RoleInstance",
+      "name",
+      "url",
+      "success",
+      "resultCode",
+      "duration",
+      "customDimensions",
+      "client_IP",
+      "client_CountryOrRegion",
+      "operation_Name",
+      "operation_Id"
+    ],
+    dynamicFilters: [
+      { label: "Cloud Role Name", field: "cloud_RoleName", clauseTemplate: (val) => formatFilterClause("cloud_RoleName", val) },
+      { label: "Cloud Role Instance", field: "cloud_RoleInstance", clauseTemplate: (val) => formatFilterClause("cloud_RoleInstance", val) },
+      { label: "Result Code", field: "resultCode", clauseTemplate: (val) => formatFilterClause("resultCode", val) }
+    ]
   }
 ];
 
 export const presetColors: Record<string, { bg: string; text: string }> = {
   custom: { bg: "#4f46e5", text: "#FFFFFF" },
+  "appinsights-traces": { bg: "#7c3aed", text: "#FFFFFF" },
+  "appinsights-exceptions": { bg: "#dc2626", text: "#FFFFFF" },
+  "appinsights-requests": { bg: "#6d28d9", text: "#FFFFFF" },
+  "anamoly-allowed": { bg: "#D97706", text: "#FFFFFF" },
   "vm-heartbeat": { bg: "#107C10", text: "#FFFFFF" },
   "adf-pipeline-logs": { bg: "#0072C6", text: "#FFFFFF" },
   "adf-activity-runs": { bg: "#005a9e", text: "#FFFFFF" },

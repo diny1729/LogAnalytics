@@ -23,14 +23,14 @@ FROM node:22-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
-# Copy production node_modules from build stage
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/package.json ./package.json
-COPY --from=build /app/server ./server
-COPY --from=build /app/client/dist ./client/dist
+# Copy production node_modules from build stage with non-root ownership
+COPY --from=build --chown=1000:1000 /app/node_modules ./node_modules
+COPY --from=build --chown=1000:1000 /app/package.json ./package.json
+COPY --from=build --chown=1000:1000 /app/server ./server
+COPY --from=build --chown=1000:1000 /app/client/dist ./client/dist
 
-# Security: Run as non-root user
-USER node
+# Security: Run as numeric non-root UID/GID (node user = 1000:1000) for Kubernetes runAsNonRoot compatibility
+USER 1000:1000
 
 WORKDIR /app/server
 EXPOSE 8080
