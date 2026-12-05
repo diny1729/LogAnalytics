@@ -2814,3 +2814,37 @@ td {
   color: var(--color-accent-action);
   flex-shrink: 0;
 }
+
+/* Loading Square-Round Logo */
+.loading-results {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 36px 24px;
+  font-style: normal;
+  font-weight: 500;
+}
+
+.loading-square-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: rgba(111, 123, 96, 0.14);
+  border: 1px solid rgba(111, 123, 96, 0.35);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.loading-round-ring {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 3px solid rgba(111, 123, 96, 0.25);
+  border-top-color: var(--color-accent-action);
+  border-right-color: var(--color-accent-action);
+  animation: spin 0.85s linear infinite;
+}

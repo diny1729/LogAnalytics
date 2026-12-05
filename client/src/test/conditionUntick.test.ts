@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { updateQueryConditionOption, clearAllPresetOptionsInQuery } from "../utils/kqlUtils";
+import { buildOptionClause } from "../utils/filterUtils";
 import { PRESETS } from "../constants/presets";
 
 describe("updateQueryConditionOption un-tick behavior", () => {
@@ -142,5 +143,26 @@ wafBlocks
     expect(clearedQuery).not.toContain("where httpStatusDetails_s");
     expect(clearedQuery).toContain('Category contains "FrontDoorAccessLog"');
     expect(clearedQuery).toContain("project TimeGenerated, Resource, hostName_s, requestUri_s;");
+  });
+
+  it("formats comma-separated multi-values in Filter Conditions into valid KQL", () => {
+    const clientIpOpt = afdFirewall.options.find((o) => o.label === "Client_IP")!;
+    const uriOpt = afdFirewall.options.find((o) => o.label === "requestUri_s")!;
+
+    expect(buildOptionClause(clientIpOpt, "==", "134.3.4.5,10.20.20.1")).toBe(
+      '| where Client_IP in ("134.3.4.5", "10.20.20.1")'
+    );
+    expect(buildOptionClause(clientIpOpt, "!=", "134.3.4.5, 10.20.20.1")).toBe(
+      '| where Client_IP !in ("134.3.4.5", "10.20.20.1")'
+    );
+    expect(buildOptionClause(clientIpOpt, "in", "134.3.4.5,10.20.20.1")).toBe(
+      '| where Client_IP in ("134.3.4.5", "10.20.20.1")'
+    );
+    expect(buildOptionClause(uriOpt, "contains", "/api/v1, /health")).toBe(
+      '| where requestUri_s contains "/api/v1" or requestUri_s contains "/health"'
+    );
+    expect(buildOptionClause(uriOpt, "!contains", "/api/v1, /health")).toBe(
+      '| where requestUri_s !contains "/api/v1" and requestUri_s !contains "/health"'
+    );
   });
 });

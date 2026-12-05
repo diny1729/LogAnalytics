@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BASE_KQL_SUGGESTIONS } from "../constants/kql";
-import { validateKql } from "../utils/kqlUtils";
+import { validateKql, buildQueryBriefLines, updateQueryTimespan, updateQueryDynamicFilter, updateQueryConditionOption } from "../utils/kqlUtils";
+import { PRESETS } from "../constants/presets";
 import { getRelatedColumns } from "../utils/filterUtils";
 
 describe("KQL Suggestions spacing", () => {
@@ -174,5 +175,75 @@ wafEvents
       "userAgent_s"
     ];
     expect(getRelatedColumns(query, returnedCols)).toEqual(returnedCols);
+  });
+
+  it("builds a 3-4 line dynamic human-readable KQL comment brief for presets and filters", () => {
+    const afdPreset = PRESETS.find((p) => p.id === "afd-access")!;
+    const query = `AzureDiagnostics
+| where Category contains "FrontDoorAccessLog"
+| where TimeGenerated > ago(24h)
+| where Resource == "my-afd-01"
+| project TimeGenerated, Resource, hostName_s, httpStatusDetails_s`;
+
+    const brief = buildQueryBriefLines(query, afdPreset);
+    expect(brief.length).toBeGreaterThanOrEqual(3);
+    expect(brief.length).toBeLessThanOrEqual(4);
+    expect(brief[0]).toContain("// What it shows: AFD Access Log");
+    expect(brief[1]).toContain("Time: last 24h");
+    expect(brief[1]).toContain('Resource == "my-afd-01"');
+    expect(brief[2]).toContain("// Result output: 4 columns (TimeGenerated, Resource, hostName_s, httpStatusDetails_s)");
+  });
+
+  it("inserts and updates TimeGenerated right after Category filters in AFD Anomaly Allowed let blocks", () => {
+    const anomalyPreset = PRESETS.find((p) => p.id === "anamoly-allowed")!;
+    const with7d = updateQueryTimespan(anomalyPreset.baseQuery, "P7D", "", "");
+    expect(with7d).toContain('| where Category == "FrontDoorWebApplicationFirewallLog"\n| where TimeGenerated > ago(7d)');
+    expect(with7d).toContain('| where Category == "FrontDoorAccessLog"\n| where TimeGenerated > ago(7d)');
+    expect(with7d).not.toMatch(/join kind=leftouter afdAccess on JoinKey\s*\|\s*where TimeGenerated/i);
+
+    const updatedTo2h = updateQueryTimespan(with7d, "PT2H", "", "");
+    expect(updatedTo2h).toContain('| where Category == "FrontDoorWebApplicationFirewallLog"\n| where TimeGenerated > ago(2h)');
+    expect(updatedTo2h).toContain('| where Category == "FrontDoorAccessLog"\n| where TimeGenerated > ago(2h)');
+    expect(updatedTo2h).not.toContain("ago(7d)");
+  });
+
+  it("applies dynamic and condition filters once after Resource or Category in AFD Firewall Log and AFD Anomaly Allowed", () => {
+    const afdFw = PRESETS.find((p) => p.id === "afd-firewall")!;
+    const fwRes = afdFw.dynamicFilters!.find((f) => f.field === "Resource")!;
+    const fwHost = afdFw.dynamicFilters!.find((f) => f.field === "host_s")!;
+    const fwRuleOpt = afdFw.options.find((o) => o.label === "ruleName_s")!;
+    const fwCountryOpt = afdFw.options.find((o) => o.label === "Country")!;
+
+    let fwQuery = updateQueryDynamicFilter(afdFw.baseQuery, "Resource", fwRes, [], ["my-afd"]);
+    expect(fwQuery).toMatch(/\|\s*where Category =~ "FrontDoorWebApplicationFirewallLog"\s*\|\s*where Resource == "my-afd"/);
+    expect(fwQuery.match(/where Resource == "my-afd"/g)?.length).toBe(1);
+
+    fwQuery = updateQueryDynamicFilter(fwQuery, "host_s", fwHost, [], ["api.example.com"]);
+    expect(fwQuery).toMatch(/\|\s*where Resource == "my-afd"\s*\|\s*where host_s == "api\.example\.com"/);
+    expect(fwQuery.match(/where host_s == "api\.example\.com"/g)?.length).toBe(1);
+
+    fwQuery = updateQueryConditionOption(fwQuery, fwRuleOpt, true, "==", "DefaultRuleSet");
+    expect(fwQuery).toMatch(/\|\s*where Resource == "my-afd"\s*\|\s*where ruleName_s == "DefaultRuleSet"/);
+    expect(fwQuery.match(/where ruleName_s == "DefaultRuleSet"/g)?.length).toBe(1);
+
+    // Joined/aliased columns stay in main pipeline after join
+    fwQuery = updateQueryConditionOption(fwQuery, fwCountryOpt, true, "==", "US");
+    expect(fwQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*where Country == "US"/);
+
+    const anomaly = PRESETS.find((p) => p.id === "anamoly-allowed")!;
+    const anomRes = anomaly.dynamicFilters!.find((f) => f.field === "Resource")!;
+    const anomHost = anomaly.dynamicFilters!.find((f) => f.field === "host_s")!;
+    const anomUriOpt = anomaly.options.find((o) => o.label === "requestUri_s")!;
+
+    let anomQuery = updateQueryDynamicFilter(anomaly.baseQuery, "host_s", anomHost, [], ["app.example.com"]);
+    expect(anomQuery).toMatch(/\|\s*where Category == "FrontDoorWebApplicationFirewallLog"\s*\|\s*where host_s == "app\.example\.com"/);
+    expect(anomQuery.match(/where host_s == "app\.example\.com"/g)?.length).toBe(1);
+
+    anomQuery = updateQueryDynamicFilter(anomQuery, "Resource", anomRes, [], ["anom-afd"]);
+    expect(anomQuery).toMatch(/\|\s*where Category == "FrontDoorWebApplicationFirewallLog"\s*\|\s*where Resource == "anom-afd"/);
+
+    anomQuery = updateQueryConditionOption(anomQuery, anomUriOpt, true, "contains", "/login");
+    expect(anomQuery).toMatch(/\|\s*where Resource == "anom-afd"\s*\|\s*where requestUri_s contains "\/login"/);
+    expect(anomQuery.match(/where requestUri_s contains "\/login"/g)?.length).toBe(1);
   });
 });

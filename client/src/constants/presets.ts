@@ -26,6 +26,7 @@ export const PRESETS: PresetQuery[] = [
     options: [
       { label: "TimeGenerated", clause: '| where TimeGenerated > ago(24h)' },
       { label: "httpStatusDetails_s", clause: '| where httpStatusDetails_s == ""' },
+      { label: "httpMethod_s", clause: '| where httpMethod_s == ""' },
       { label: "requestUri_s", clause: '| where requestUri_s contains ""' },
       { label: "clientIp_s", clause: '| where clientIp_s == ""' },
       { label: "socketIp_s", clause: '| where socketIp_s == ""' },
@@ -36,7 +37,7 @@ export const PRESETS: PresetQuery[] = [
       { label: "timeTaken_d", clause: '| where timeTaken_d > 0' },
       { label: "clientCountry_s", clause: '| where clientCountry_s == ""' },
     ],
-    projectColumns: ["TimeGenerated", "Resource", "hostName_s", "httpStatusDetails_s", "requestUri_s", "clientIp_s", "socketIp_s", "originName_s", "ErrorInfo_s", "originUrl_s", "routingRuleName_s", "timeTaken_d", "clientCountry_s", "pop_s", "requestProtocol_s", "cacheStatus_s", "endpoint_s", "referer_s", "userAgent_s"],
+    projectColumns: ["TimeGenerated", "Resource", "hostName_s", "httpStatusDetails_s", "httpMethod_s", "requestUri_s", "clientIp_s", "socketIp_s", "originName_s", "ErrorInfo_s", "originUrl_s", "routingRuleName_s", "timeTaken_d", "clientCountry_s", "pop_s", "requestProtocol_s", "cacheStatus_s", "endpoint_s", "referer_s", "userAgent_s"],
     dynamicFilters: [
       { label: "AFD Resource Name", field: "Resource", clauseTemplate: (val) => formatFilterClause("Resource", val) },
       { label: "DNS Name (hostName_s)", field: "hostName_s", clauseTemplate: (val) => formatFilterClause("hostName_s", val) }
@@ -86,7 +87,7 @@ wafBlocks
     columnExpressions: {
       Country: 'Country = coalesce(Country, "Unknown")'
     },
-    multilineProject: true,
+    multilineProject: false,
     dynamicFilters: [
       { label: "AFD Resource Name", field: "Resource", clauseTemplate: (val) => formatFilterClause("Resource", val) },
       { label: "DNS Name (host_s)", field: "host_s", clauseTemplate: (val) => formatFilterClause("host_s", val) },
@@ -645,7 +646,7 @@ wafBlocks
   },
   {
     id: "anamoly-allowed",
-    name: "Anamoly allowed",
+    name: "AFD Anomaly Allowed",
     description: "Front Door WAF Anomaly actions joined with Front Door Access logs for HTTP status, method, country, and user agent",
     baseQuery: `let wafEvents = AzureDiagnostics
 | where Category == "FrontDoorWebApplicationFirewallLog"

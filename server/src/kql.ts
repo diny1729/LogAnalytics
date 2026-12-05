@@ -1,8 +1,7 @@
 import crypto from "node:crypto";
 import type { FilterSelection, ParsedFilter } from "./types.js";
 
-const blockedCommands = /^\s*\.(create|delete|drop|alter|set|ingest)\b/im;
-const whereRegex = /\|\s*where\s+([^|]+)/gi;
+const blockedCommands = /(?:^|;)\s*\.(create|delete|drop|alter|set|ingest|execute|replace|clear)\b/im;
 const predicateRegex =
   /^\s*([A-Za-z_][\w.]*)\s*(==|!=|>=|<=|>|<|contains|has|startswith|endswith|in)\s*(.+?)\s*$/i;
 
@@ -18,11 +17,11 @@ export function assertSafeKql(query: string, maxLength: number): void {
 
 export function parseFilters(query: string): ParsedFilter[] {
   const filters: ParsedFilter[] = [];
-  const matches = [...query.matchAll(whereRegex)];
+  const whereClauses = extractWhereClauses(query);
 
-  for (const match of matches) {
-    const whereBody = match[1] ?? "";
-    const whereStart = (match.index ?? 0) + match[0].indexOf(whereBody);
+  for (const clause of whereClauses) {
+    const whereBody = clause.body;
+    const whereStart = clause.start;
     const parts = splitTopLevelAnd(whereBody);
 
     for (const part of parts) {
@@ -61,6 +60,62 @@ export function applyFilterSelections(query: string, selections: FilterSelection
   }
 
   return cleanupWhereClauses(nextQuery);
+}
+
+function extractWhereClauses(query: string): Array<{ body: string; start: number }> {
+  const clauses: Array<{ body: string; start: number }> = [];
+  let depth = 0;
+  let quote: string | null = null;
+
+  for (let i = 0; i < query.length; i += 1) {
+    const char = query[i];
+    if (quote) {
+      if (char === quote && query[i - 1] !== "\\") quote = null;
+      continue;
+    }
+
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+
+    if (char === "(") depth += 1;
+    if (char === ")") depth = Math.max(0, depth - 1);
+
+    if (depth === 0 && char === "|") {
+      const whereMatch = query.slice(i + 1).match(/^\s*where\s+/i);
+      if (whereMatch) {
+        const bodyStart = i + 1 + whereMatch[0].length;
+        let end = bodyStart;
+        let innerDepth = 0;
+        let innerQuote: string | null = null;
+
+        while (end < query.length) {
+          const c = query[end];
+          if (innerQuote) {
+            if (c === innerQuote && query[end - 1] !== "\\") innerQuote = null;
+          } else if (c === "'" || c === '"') {
+            innerQuote = c;
+          } else if (c === "(") {
+            innerDepth += 1;
+          } else if (c === ")") {
+            innerDepth = Math.max(0, innerDepth - 1);
+          } else if (innerDepth === 0 && c === "|") {
+            break;
+          }
+          end += 1;
+        }
+
+        clauses.push({
+          body: query.slice(bodyStart, end),
+          start: bodyStart
+        });
+        i = end - 1;
+      }
+    }
+  }
+
+  return clauses;
 }
 
 function splitTopLevelAnd(input: string): Array<{ text: string; start: number; end: number }> {
@@ -152,11 +207,15 @@ export function ensureQueryRowLimit(query: string, maxRows: number): string {
   }
 
   if (takeIndex !== -1) {
-    lines[takeIndex] = lines[takeIndex].replace(
-      /\|\s*(take|limit)\s+\d+/i,
-      `| take ${maxRows}`
-    );
-    formattedQuery = lines.join("\n");
+    const existingMatch = lines[takeIndex].match(/\|\s*(take|limit)\s+(\d+)/i);
+    const existingLimit = existingMatch ? Number.parseInt(existingMatch[2], 10) : NaN;
+    if (!Number.isNaN(existingLimit) && existingLimit > maxRows) {
+      lines[takeIndex] = lines[takeIndex].replace(
+        /\|\s*(take|limit)\s+\d+/i,
+        `| take ${maxRows}`
+      );
+      formattedQuery = lines.join("\n");
+    }
   } else {
     // Check if there is a render clause (e.g. | render barchart)
     // In KQL, render must be the final operator in the pipeline

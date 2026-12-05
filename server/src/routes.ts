@@ -87,7 +87,7 @@ router.post("/query", async (request, response, next) => {
       token = authHeader.substring(7);
     }
 
-    const workspaceId = resolveWorkspaceId(body.workspaceId, !!token);
+    const workspaceId = resolveWorkspaceId(body.workspaceId);
     const query = applyFilterSelections(body.query, body.filters);
     assertSafeKql(query, config.QUERY_MAX_LENGTH);
 
@@ -161,9 +161,9 @@ router.post("/cache/clear", async (request, response, next) => {
 
 const chatBodySchema = z.object({
   messages: z.array(z.object({
-    role: z.enum(["system", "user", "assistant"]),
-    content: z.string().min(1)
-  })).min(1)
+    role: z.enum(["user", "assistant"]),
+    content: z.string().min(1).max(4000)
+  })).min(1).max(50)
 });
 
 router.post("/chat", async (request, response, next) => {
@@ -178,8 +178,8 @@ router.post("/chat", async (request, response, next) => {
 
 const WORKSPACE_GUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-function resolveWorkspaceId(requestWorkspaceId?: string, hasUserToken: boolean = false): string {
-  if (requestWorkspaceId && !config.ALLOW_WORKSPACE_OVERRIDE && !hasUserToken) {
+function resolveWorkspaceId(requestWorkspaceId?: string): string {
+  if (requestWorkspaceId && !config.ALLOW_WORKSPACE_OVERRIDE) {
     throw new Error("Workspace override is disabled.");
   }
 

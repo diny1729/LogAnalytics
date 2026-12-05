@@ -137,7 +137,7 @@ export async function fetchUserWorkspaces(accessToken: string): Promise<AzureWor
     Resources
     | where type =~ 'microsoft.operationalinsights/workspaces' or type =~ 'microsoft.insights/components'
     | extend resourceKind = iff(type =~ 'microsoft.insights/components', 'appinsights', 'workspace'),
-             customerId = coalesce(tostring(properties.customerId), tostring(properties.AppId))
+             customerId = coalesce(tostring(properties.customerId), tostring(properties.AppId), tostring(properties.appId))
     | where isnotempty(customerId)
     | project id, name, customerId, subscriptionId, resourceGroup, resourceKind
     | join kind=leftouter (
@@ -185,7 +185,7 @@ export async function fetchUserWorkspaces(accessToken: string): Promise<AzureWor
     Resources
     | where type =~ 'microsoft.operationalinsights/workspaces' or type =~ 'microsoft.insights/components'
     | extend resourceKind = iff(type =~ 'microsoft.insights/components', 'appinsights', 'workspace'),
-             customerId = coalesce(tostring(properties.customerId), tostring(properties.AppId))
+             customerId = coalesce(tostring(properties.customerId), tostring(properties.AppId), tostring(properties.appId))
     | where isnotempty(customerId)
     | project id, name, customerId, subscriptionId, resourceGroup, resourceKind
   `;

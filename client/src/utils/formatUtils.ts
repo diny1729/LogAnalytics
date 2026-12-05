@@ -56,10 +56,13 @@ export function expandCustomDimensionsTable(rawTable: QueryTable): QueryTable {
     return rawTable;
   }
 
-  const cdIdx = rawTable.columns.findIndex((c) => c.name.toLowerCase() === "customdimensions");
+  const cdIdx = rawTable.columns.findIndex(
+    (c) => c.name.toLowerCase() === "customdimensions" || c.name.toLowerCase() === "properties"
+  );
   if (cdIdx < 0 || rawTable.rows.length === 0) {
     return rawTable;
   }
+  const cdColName = rawTable.columns[cdIdx].name;
 
   const parsedRows: Array<Record<string, unknown> | null> = new Array(rawTable.rows.length).fill(null);
   const keySet = new Set<string>();
@@ -82,7 +85,7 @@ export function expandCustomDimensionsTable(rawTable: QueryTable): QueryTable {
       const rec = obj as Record<string, unknown>;
       parsedRows[rIdx] = rec;
       for (const k of Object.keys(rec)) {
-        if (!existingNames.has(`customDimensions.${k}`)) {
+        if (!existingNames.has(`${cdColName}.${k}`)) {
           keySet.add(k);
         }
       }
@@ -94,7 +97,7 @@ export function expandCustomDimensionsTable(rawTable: QueryTable): QueryTable {
   }
 
   const sortedKeys = Array.from(keySet).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-  const extraCols = sortedKeys.map((k) => ({ name: `customDimensions.${k}`, type: "string" }));
+  const extraCols = sortedKeys.map((k) => ({ name: `${cdColName}.${k}`, type: "string" }));
   const nextRows = rawTable.rows.map((row, rIdx) => {
     const parsed = parsedRows[rIdx];
     const extras = sortedKeys.map((k) => {

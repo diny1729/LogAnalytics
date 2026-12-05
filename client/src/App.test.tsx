@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import * as msalReact from "@azure/msal-react";
@@ -16,14 +16,27 @@ vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
   return {
     ...actual,
+    checkBackendHealth: vi.fn().mockResolvedValue({
+      ok: true,
+      azureWorkspaceConfigured: true,
+      workspaceOverrideEnabled: true
+    }),
     fetchUserWorkspaces: vi.fn().mockResolvedValue([]),
-    fetchWorkspacesFromServer: vi.fn().mockResolvedValue([]),
+    fetchServerWorkspaces: vi.fn().mockResolvedValue([]),
     runQuery: vi.fn().mockResolvedValue({
       tables: [],
       effectiveQuery: ""
     })
   };
 });
+
+async function renderApp() {
+  const utils = render(<App />);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  return utils;
+}
 
 describe("App", () => {
   beforeEach(() => {
@@ -50,16 +63,16 @@ describe("App", () => {
     vi.unstubAllEnvs();
   });
 
-  it("renders the login landing page when unauthenticated", () => {
+  it("renders the login landing page when unauthenticated", async () => {
     vi.stubEnv("VITE_REQUIRE_AZURE_AD_AUTH", "true");
     vi.mocked(msalReact.useIsAuthenticated).mockReturnValue(false);
-    render(<App />);
+    await renderApp();
 
     expect(screen.getByText(/Azure Log Analytics KQL Explorer/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Sign in with Microsoft Azure AD/i })).toBeInTheDocument();
   });
 
-  it("renders access denied when user is authenticated but not in allowed AD groups", () => {
+  it("renders access denied when user is authenticated but not in allowed AD groups", async () => {
     vi.stubEnv("VITE_REQUIRE_AZURE_AD_AUTH", "true");
     vi.stubEnv("VITE_ALLOWED_AZURE_AD_GROUPS", "SecOps-Admins,99887766-5544-3322-1100-a1b2c3d4e5f6");
     vi.mocked(msalReact.useIsAuthenticated).mockReturnValue(true);
@@ -78,12 +91,12 @@ describe("App", () => {
       logger: {} as any
     } as any);
 
-    render(<App />);
+    await renderApp();
 
     expect(screen.getByText(/Access Restricted: Security Group Required/i)).toBeInTheDocument();
   });
 
-  it("grants access when user has matching AD group", () => {
+  it("grants access when user has matching AD group", async () => {
     vi.stubEnv("VITE_REQUIRE_AZURE_AD_AUTH", "true");
     vi.stubEnv("VITE_ALLOWED_AZURE_AD_GROUPS", "SecOps-Admins,99887766-5544-3322-1100-a1b2c3d4e5f6");
     vi.mocked(msalReact.useIsAuthenticated).mockReturnValue(true);
@@ -102,13 +115,13 @@ describe("App", () => {
       logger: {} as any
     } as any);
 
-    render(<App />);
+    await renderApp();
 
     expect(screen.getByRole("heading", { name: /Azure Log Analytics KQL/i })).toBeInTheDocument();
   });
 
-  it("renders the query workspace when authenticated", () => {
-    render(<App />);
+  it("renders the query workspace when authenticated", async () => {
+    await renderApp();
 
     expect(screen.getByRole("heading", { name: /Azure Log Analytics KQL/i })).toBeInTheDocument();
     expect(screen.getByText(/Run a query to see Log Analytics tables/i)).toBeInTheDocument();
@@ -116,7 +129,7 @@ describe("App", () => {
   });
 
   it("clears dynamic filters and query results when changing workspace id", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click quick switch preset "AFD Firewall Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Firewall Log/i });
@@ -139,7 +152,7 @@ describe("App", () => {
   });
 
   it("formats numeric filter conditions without quotes for integers/doubles", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click preset "AFD Access Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Access Log/i });
@@ -159,7 +172,7 @@ describe("App", () => {
   });
 
   it("minimizes Filter Conditions box when clicking outside", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click preset "AFD Access Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Access Log/i });
@@ -180,7 +193,7 @@ describe("App", () => {
   });
 
   it("filters output flyout column values by comparison operators (> or <)", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click preset "AFD Access Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Access Log/i });
@@ -191,7 +204,7 @@ describe("App", () => {
   });
 
   it("renders query workspace without errors", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click preset "AFD Access Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Access Log/i });
@@ -202,7 +215,7 @@ describe("App", () => {
   });
 
   it("minimizes Project Columns box when clicking outside", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click preset "AFD Access Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Access Log/i });
@@ -223,7 +236,7 @@ describe("App", () => {
   });
 
   it("selects filter conditions on preset and modifies query", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click preset "AFD Access Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Access Log/i });
@@ -268,7 +281,7 @@ describe("App", () => {
       effectiveQuery: "test"
     });
 
-    render(<App />);
+    await renderApp();
 
     // Click Run Query
     const runBtn = screen.getByRole("button", { name: /Run Query/i });
@@ -304,7 +317,7 @@ describe("App", () => {
       "Production/Prod Logs:11111111-1111-1111-1111-111111111111,Staging/Stage Logs:22222222-2222-2222-2222-222222222222"
     );
 
-    render(<App />);
+    await renderApp();
 
     // Header should show subscriptions count and workspaces count
     expect(screen.getByText(/Azure Subscription & Workspace/i)).toBeInTheDocument();
@@ -354,7 +367,7 @@ describe("App", () => {
       "Production/Prod Logs:11111111-1111-1111-1111-111111111111,Staging/Stage Logs:22222222-2222-2222-2222-222222222222"
     );
 
-    render(<App />);
+    await renderApp();
 
     // Filter to Staging in tab 1
     const subTrigger = screen.getByTitle("Filter workspaces by Azure Subscription");
@@ -383,7 +396,7 @@ describe("App", () => {
       effectiveQuery: "AzureDiagnostics | take 10"
     });
 
-    render(<App />);
+    await renderApp();
 
     // Select AFD Access Log preset first
     const afdBtn = screen.getByRole("button", { name: /AFD Access Log/i });
@@ -418,7 +431,7 @@ describe("App", () => {
   });
 
   it("supports 2h and 4h time limits and syncs with query", async () => {
-    render(<App />);
+    await renderApp();
 
     const btn2h = screen.getByRole("button", { name: /^2h$/i });
     const btn4h = screen.getByRole("button", { name: /^4h$/i });
@@ -436,7 +449,7 @@ describe("App", () => {
   });
 
   it("toggles and flips Time filter using Time in Query button", async () => {
-    render(<App />);
+    await renderApp();
 
     const textarea = document.querySelector("textarea.query-editor") as HTMLTextAreaElement;
     expect(textarea.value).toContain("TimeGenerated");
@@ -454,7 +467,7 @@ describe("App", () => {
   });
 
   it("validates queries with 'has' string arguments and multiline 'between' without false syntax errors", async () => {
-    render(<App />);
+    await renderApp();
 
     const sampleQuery = `AzureDiagnostics
 | where requestUri_s has "sdcprod"
@@ -493,7 +506,7 @@ describe("App", () => {
       effectiveQuery: "test"
     });
 
-    const { container } = render(<App />);
+    const { container } = await renderApp();
 
     const textarea = container.querySelector("textarea.query-editor") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "AzureDiagnostics | summarize count() by Category" } });
@@ -540,7 +553,7 @@ describe("App", () => {
   }, 15000);
 
   it("applies the updated AFD Firewall Log query joining wafBlocks and accessLogs with Country mapping", async () => {
-    render(<App />);
+    await renderApp();
 
     // Click preset "AFD Firewall Log"
     const presetBtn = screen.getByRole("button", { name: /AFD Firewall Log/i });
@@ -567,7 +580,7 @@ describe("App", () => {
     const matchedPreset = findMatchingPreset(textarea.value);
     expect(matchedPreset.id).toBe("afd-firewall");
 
-    // Validate that dynamic filters are inserted cleanly after the join and before project
+    // Validate that dynamic filters are inserted once inside let wafBlocks right after Category
     const resourceFilter = matchedPreset.dynamicFilters?.find(f => f.field === "Resource")!;
     expect(resourceFilter).toBeDefined();
 
@@ -579,10 +592,11 @@ describe("App", () => {
       ["my-afd-resource"]
     );
 
-    // Verify filter is inserted into the main query pipeline without breaking let statements
+    // Verify filter is inserted once in let wafBlocks without breaking let statements
     expect(queryWithFilter).toContain("let wafBlocks = AzureDiagnostics");
     expect(queryWithFilter).toContain("let accessLogs = AzureDiagnostics");
-    expect(queryWithFilter).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*where Resource == "my-afd-resource"\s*\|\s*project/);
+    expect(queryWithFilter).toMatch(/\|\s*where Category =~ "FrontDoorWebApplicationFirewallLog"\s*\|\s*where Resource == "my-afd-resource"/);
+    expect(queryWithFilter.match(/where Resource == "my-afd-resource"/g)?.length).toBe(1);
 
     const syntaxWithFilter = validateKql(queryWithFilter);
     expect(syntaxWithFilter).toEqual([]);
@@ -650,7 +664,7 @@ describe("App", () => {
     // let wafBlocks MUST remain untouched
     expect(reselectedQuery).toContain('Client_IP = clientIP_s, trackingReference_s, socketIP_s, details_data_s, details_matches_s, details_msg_s;\nlet accessLogs = AzureDiagnostics');
     // Outer project must be at the end after the join
-    expect(reselectedQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project \n    host_s, \n    action_s/);
+    expect(reselectedQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project host_s, action_s/);
   });
 
   it("heals a corrupted wafBlocks query if the project was previously placed between wafBlocks and accessLogs", () => {
@@ -682,7 +696,7 @@ wafBlocks
     // Misplaced project inside wafBlocks must be gone
     expect(fixedQuery).not.toContain("Country = coalesce(Country, \"Unknown\")\nlet accessLogs");
     // Outer project must be cleanly positioned after the join
-    expect(fixedQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project \n    host_s, \n    action_s/);
+    expect(fixedQuery).toMatch(/join kind=leftouter accessLogs on trackingReference_s\s*\|\s*project host_s, action_s/);
   });
 
   it("preserves Tab 1 filters, query and output when running a different query in Tab 2 and switching back", async () => {
@@ -719,7 +733,7 @@ wafBlocks
       };
     });
 
-    render(<App />);
+    await renderApp();
 
     // 1. In Tab 1, select AFD Firewall Log
     const afdBtn = screen.getByRole("button", { name: /AFD Firewall Log/i });
@@ -857,7 +871,7 @@ wafBlocks
       };
     });
 
-    render(<App />);
+    await renderApp();
 
     // Select AFD Firewall Log
     const afdBtn = screen.getByRole("button", { name: /AFD Firewall Log/i });

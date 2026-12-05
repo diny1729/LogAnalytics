@@ -43,6 +43,36 @@ describe("KQL filter parsing", () => {
     expect(() => assertSafeKql(".drop table AppRequests", 1000)).toThrow(
       "Operational KQL commands"
     );
+    expect(() => assertSafeKql("AppRequests | take 1; .drop table AppRequests", 1000)).toThrow(
+      "Operational KQL commands"
+    );
+    expect(() => assertSafeKql("AppRequests; .execute database script", 1000)).toThrow(
+      "Operational KQL commands"
+    );
+    expect(() => assertSafeKql(".replace table T with (AppRequests)", 1000)).toThrow(
+      "Operational KQL commands"
+    );
+    expect(() => assertSafeKql(".clear table T data", 1000)).toThrow(
+      "Operational KQL commands"
+    );
+  });
+
+  it("parses where clauses containing pipe characters inside string literals", () => {
+    const filters = parseFilters(
+      'AppRequests | where Message contains "foo | bar" and Success == false | take 10'
+    );
+
+    expect(filters).toHaveLength(2);
+    expect(filters[0]).toMatchObject({
+      field: "Message",
+      operator: "contains",
+      value: '"foo | bar"'
+    });
+    expect(filters[1]).toMatchObject({
+      field: "Success",
+      operator: "==",
+      value: "false"
+    });
   });
 
   it("configures QUERY_MAX_ROWS up to 50000", async () => {
@@ -93,11 +123,19 @@ describe("KQL filter parsing", () => {
     expect(query50k).toBe("set truncationmaxrecords = 50000;\nset notruncation;\nAzureDiagnostics\n| where Category == 'FrontDoorAccessLog'\n| order by TimeGenerated desc\n| take 50000");
   });
 
-  it("updates existing take/limit clause to the requested max rows", async () => {
+  it("caps existing take/limit clause when it exceeds requested max rows and preserves smaller limits", async () => {
     const { ensureQueryRowLimit } = await import("./kql.js");
-    const query = "AzureDiagnostics\n| order by TimeGenerated desc\n| take 5000";
-    const updated = ensureQueryRowLimit(query, 10000);
-    expect(updated).toBe("set truncationmaxrecords = 50000;\nset notruncation;\nAzureDiagnostics\n| order by TimeGenerated desc\n| take 10000");
+    const largeQuery = "AzureDiagnostics\n| order by TimeGenerated desc\n| take 20000";
+    const capped = ensureQueryRowLimit(largeQuery, 10000);
+    expect(capped).toBe("set truncationmaxrecords = 50000;\nset notruncation;\nAzureDiagnostics\n| order by TimeGenerated desc\n| take 10000");
+
+    const smallTakeQuery = "AzureDiagnostics\n| order by TimeGenerated desc\n| take 50";
+    const preservedTake = ensureQueryRowLimit(smallTakeQuery, 10000);
+    expect(preservedTake).toBe("set truncationmaxrecords = 50000;\nset notruncation;\nAzureDiagnostics\n| order by TimeGenerated desc\n| take 50");
+
+    const smallLimitQuery = "AzureDiagnostics\n| order by TimeGenerated desc\n| limit 250";
+    const preservedLimit = ensureQueryRowLimit(smallLimitQuery, 10000);
+    expect(preservedLimit).toBe("set truncationmaxrecords = 50000;\nset notruncation;\nAzureDiagnostics\n| order by TimeGenerated desc\n| limit 250");
   });
 
   it("places take clause before render commands", async () => {

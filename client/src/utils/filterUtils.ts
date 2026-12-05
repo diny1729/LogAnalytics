@@ -271,11 +271,11 @@ export function getRelatedColumns(
   }
 
   const includeDynamicCustomDimensions = (cols: string[]) => {
-    const hasCd = cols.some((c) => c.toLowerCase() === "customdimensions");
+    const hasCd = cols.some((c) => c.toLowerCase() === "customdimensions" || c.toLowerCase() === "properties");
     if (!hasCd) return cols;
     const existing = new Set(cols);
     const dynamicCdCols = tableColumns.filter(
-      (c) => c.startsWith("customDimensions.") && !existing.has(c)
+      (c) => (c.startsWith("customDimensions.") || c.startsWith("Properties.")) && !existing.has(c)
     );
     return dynamicCdCols.length > 0 ? [...cols, ...dynamicCdCols] : cols;
   };
@@ -466,6 +466,16 @@ export function buildOptionClause(opt: PresetOption, customOp?: string, customVa
   const op = customOp || defaultOp;
   const rawVal = customVal !== undefined ? customVal : (defaultValMatch ?? "");
 
+  const formatMultiItems = (items: string[]): string =>
+    items
+      .map((item) => {
+        if ((item.startsWith('"') && item.endsWith('"')) || (item.startsWith("'") && item.endsWith("'"))) {
+          return item;
+        }
+        return isNumericFieldOrOp(field, op, item) ? item : `"${item}"`;
+      })
+      .join(", ");
+
   if (op === "between") {
     const cleanedVal = (rawVal || "").replace(/^\(|\)$/g, "").trim();
     return `| where ${field} between (${cleanedVal || "400 .. 599"})`;
@@ -475,30 +485,53 @@ export function buildOptionClause(opt: PresetOption, customOp?: string, customVa
     if (trimmedVal.startsWith("(") && trimmedVal.endsWith(")")) {
       return `| where ${field} ${op} ${trimmedVal}`;
     }
-    return `| where ${field} ${op} (${trimmedVal || "502,403,404,504"})`;
+    if (!trimmedVal) {
+      return `| where ${field} ${op} (502,403,404,504)`;
+    }
+    const items = splitTopLevelCommas(trimmedVal).map((v) => v.trim()).filter(Boolean);
+    return `| where ${field} ${op} (${formatMultiItems(items)})`;
   }
   if (op === "has" || op === "!has") {
     const trimmedVal = (rawVal || "").trim();
     if (trimmedVal.startsWith("(") && trimmedVal.endsWith(")")) {
       return `| where ${field} ${op} ${trimmedVal}`;
     }
-    if (trimmedVal.startsWith('"') || trimmedVal.startsWith("'")) {
-      return `| where ${field} ${op} ${trimmedVal}`;
+    if (!trimmedVal) {
+      return `| where ${field} ${op} ('400','500')`;
     }
-    return `| where ${field} ${op} (${trimmedVal || "'400','500'"})`;
-  }
-  if (op === "!contains") {
-    return `| where ${field} !contains "${rawVal}"`;
-  }
-  if (op === "contains") {
-    return `| where ${field} contains "${rawVal}"`;
+    const items = splitTopLevelCommas(trimmedVal).map((v) => v.trim()).filter(Boolean);
+    return `| where ${field} ${op} (${formatMultiItems(items)})`;
   }
 
-  const isNumeric = isNumericFieldOrOp(field, op, rawVal);
+  const multiVals = rawVal.includes(",")
+    ? splitTopLevelCommas(rawVal).map((v) => v.trim()).filter(Boolean)
+    : [];
+
+  if (op === "!contains") {
+    if (multiVals.length > 1) {
+      return `| where ${multiVals.map((v) => `${field} !contains "${v}"`).join(" and ")}`;
+    }
+    return `| where ${field} !contains "${multiVals.length === 1 ? multiVals[0] : rawVal}"`;
+  }
+  if (op === "contains") {
+    if (multiVals.length > 1) {
+      return `| where ${multiVals.map((v) => `${field} contains "${v}"`).join(" or ")}`;
+    }
+    return `| where ${field} contains "${multiVals.length === 1 ? multiVals[0] : rawVal}"`;
+  }
+  if (op === "==" && multiVals.length > 1) {
+    return `| where ${field} in (${formatMultiItems(multiVals)})`;
+  }
+  if (op === "!=" && multiVals.length > 1) {
+    return `| where ${field} !in (${formatMultiItems(multiVals)})`;
+  }
+
+  const singleVal = multiVals.length === 1 ? multiVals[0] : rawVal;
+  const isNumeric = isNumericFieldOrOp(field, op, singleVal);
   if (isNumeric) {
-    const numericVal = (rawVal || "").trim() !== "" ? (rawVal || "").trim() : "0";
+    const numericVal = (singleVal || "").trim() !== "" ? (singleVal || "").trim() : "0";
     return `| where ${field} ${op} ${numericVal}`;
   }
 
-  return `| where ${field} ${op} "${rawVal}"`;
+  return `| where ${field} ${op} "${singleVal}"`;
 }

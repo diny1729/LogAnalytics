@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Play } from "lucide-react";
 import type { PresetQuery } from "../../types";
 import { BASE_KQL_SUGGESTIONS } from "../../constants/kql";
-import { validateKql } from "../../utils/kqlUtils";
+import { validateKql, buildQueryBriefLines } from "../../utils/kqlUtils";
 import { parseProjectedColumnNames } from "../../utils/filterUtils";
 
 export interface KqlCodeEditorProps {
@@ -88,6 +88,7 @@ export function KqlCodeEditor({
   }, [isDragging]);
 
   const syntaxErrors = useMemo(() => validateKql(query), [query]);
+  const queryBriefLines = useMemo(() => buildQueryBriefLines(query, activePreset), [query, activePreset]);
 
   const availableColumns = useMemo(() => {
     const set = new Set<string>();
@@ -298,7 +299,7 @@ export function KqlCodeEditor({
   function updatePrefix(newQuery: string, pos: number) {
     const textBeforeCursor = newQuery.slice(0, pos);
 
-    const match = textBeforeCursor.match(/([a-zA-Z0-9_"]+)$/);
+    const match = textBeforeCursor.match(/([!a-zA-Z0-9_"]+)$/);
     if (match) {
       setSearchPrefix(match[1]);
       setPrefixStart(pos - match[1].length);
@@ -624,6 +625,34 @@ export function KqlCodeEditor({
         </div>
       ) : (
         <div style={{ position: "relative" }}>
+          <div
+            className="kql-brief-banner"
+            aria-label="Query brief"
+            style={{
+              padding: "8px 14px",
+              background: "var(--color-surface-subtle)",
+              border: "1px solid var(--glass-border)",
+              borderBottom: "none",
+              fontFamily: "var(--font-mono)",
+              fontSize: "11.5px",
+              lineHeight: 1.5,
+              color: "#6F7B60"
+            }}
+          >
+            {queryBriefLines.map((line, i) => (
+              <div
+                key={i}
+                style={{
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis"
+                }}
+                title={line}
+              >
+                {line}
+              </div>
+            ))}
+          </div>
           <textarea
             id="query-editor"
             name="query"

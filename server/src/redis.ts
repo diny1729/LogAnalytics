@@ -176,12 +176,15 @@ export async function clearUserCache(userToken?: string): Promise<{ clearedCount
   const userIdentifier = extractUserIdentifier(userToken);
   try {
     const pattern = `loganalytics:query:${userIdentifier}:*`;
-    const keys = await redisClient.keys(pattern);
-    if (keys.length > 0) {
-      await redisClient.del(...keys);
-      return { clearedCount: keys.length, user: userIdentifier };
+    const stream = redisClient.scanStream({ match: pattern, count: 100 });
+    let clearedCount = 0;
+    for await (const keys of stream) {
+      if (Array.isArray(keys) && keys.length > 0) {
+        await redisClient.del(...keys);
+        clearedCount += keys.length;
+      }
     }
-    return { clearedCount: 0, user: userIdentifier };
+    return { clearedCount, user: userIdentifier };
   } catch (err) {
     console.warn("⚠️ [Redis Cache] Error clearing user cache:", err);
     return { clearedCount: 0, user: userIdentifier };

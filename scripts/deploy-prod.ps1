@@ -5,6 +5,7 @@ param (
     [switch]$AutoApprove,
     [switch]$UseAcrBuild,
     [string]$TagOverride,
+    [string]$Namespace = "",
     [string]$Platform = "linux/amd64"
 )
 
@@ -53,6 +54,9 @@ $ImageTag = $Config.ImageTag
 $ResourceGroup = $Config.ResourceGroup
 $ClusterName = $Config.ClusterName
 $SubscriptionId = $Config.SubscriptionId
+if (-not $Namespace) {
+    $Namespace = if ($Config.Namespace -and $Config.Namespace -notlike "*<*") { $Config.Namespace } else { "default" }
+}
 $FullImageName = "${AcrName}.azurecr.io/${ImageName}:${ImageTag}"
 
 # Step 1: Azure Subscription Context
@@ -77,26 +81,37 @@ Write-Host "=================================================================" -
 Write-Host "  Target Subscription : $SubscriptionId"
 Write-Host "  Resource Group      : $ResourceGroup"
 Write-Host "  AKS Cluster Name    : $ClusterName"
+Write-Host "  Kubernetes Namespace: $Namespace"
 Write-Host "  Pushed Image Tag    : $FullImageName"
 Write-Host "=================================================================" -ForegroundColor Yellow
 
 if (-not $AutoApprove) {
-    $Confirm = Read-Host "Do you want to proceed with deploying to AKS cluster '$ClusterName'? (Y/N)"
+    $Confirm = Read-Host "Do you want to proceed with deploying to AKS cluster '$ClusterName' (namespace: '$Namespace')? (Y/N)"
     if ($Confirm -notmatch "^[Yy](es)?$") {
         Write-Host "Deployment to AKS cancelled by user. Image is pushed to ACR." -ForegroundColor Cyan
         exit 0
     }
 }
 
-# Step 5: Connect to AKS Cluster
+# Step 5: Connect to AKS Cluster & Set Target Namespace
 Write-Host "Fetching AKS credentials for cluster: $ClusterName in resource group: $ResourceGroup..." -ForegroundColor Cyan
 az aks get-credentials --resource-group $ResourceGroup --name $ClusterName --overwrite-existing
+
+Write-Host "Setting active Kubernetes namespace to '$Namespace'..." -ForegroundColor Cyan
+if ($Namespace -ne "default") {
+    $null = kubectl get namespace $Namespace 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Creating namespace '$Namespace'..." -ForegroundColor Yellow
+        kubectl create namespace $Namespace
+    }
+}
+kubectl config set-context --current --namespace=$Namespace
 
 # Step 6: Apply Secret Manifest
 $SecretPath = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir "../aks/secret.yaml"))
 if (Test-Path $SecretPath) {
-    Write-Host "Applying Kubernetes Secrets from $SecretPath..." -ForegroundColor Green
-    kubectl apply -f $SecretPath
+    Write-Host "Applying Kubernetes Secrets from $SecretPath to namespace '$Namespace'..." -ForegroundColor Green
+    kubectl apply -n $Namespace -f $SecretPath
 }
 else {
     Write-Host "Warning: Secret manifest not found at $SecretPath. Skipping secret apply." -ForegroundColor Yellow
@@ -105,19 +120,19 @@ else {
 # Step 7: Apply Redis Cache Deployment & Service Manifest
 $RedisPath = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir "../aks/redis-deployment.yaml"))
 if (Test-Path $RedisPath) {
-    Write-Host "Applying Redis 1GB Cache Pod and Service manifest from $RedisPath..." -ForegroundColor Green
-    kubectl apply -f $RedisPath
+    Write-Host "Applying Redis 1GB Cache Pod and Service manifest from $RedisPath to namespace '$Namespace'..." -ForegroundColor Green
+    kubectl apply -n $Namespace -f $RedisPath
 }
 
 # Step 8: Apply App Deployment Manifest (with dynamic image replacement)
 $DeploymentPath = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir "../aks/deployment.yaml"))
 if (Test-Path $DeploymentPath) {
-    Write-Host "Applying Kubernetes Deployment manifest..." -ForegroundColor Green
+    Write-Host "Applying Kubernetes Deployment manifest to namespace '$Namespace'..." -ForegroundColor Green
     $DeploymentYaml = Get-Content $DeploymentPath -Raw
     $DeploymentYamlResolved = $DeploymentYaml -replace '<your-acr-name>\.azurecr\.io/loganalytics-app:latest', $FullImageName
     
     # Pipe resolved manifest directly to kubectl apply
-    $DeploymentYamlResolved | kubectl apply -f -
+    $DeploymentYamlResolved | kubectl apply -n $Namespace -f -
 }
 else {
     Write-Error "Deployment manifest not found at $DeploymentPath."
@@ -127,21 +142,21 @@ else {
 # Step 9: Apply Istio Ingress (if present)
 $IngressPath = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir "../aks/istio-ingress.yaml"))
 if (Test-Path $IngressPath) {
-    Write-Host "Applying Istio Ingress manifest..." -ForegroundColor Green
-    kubectl apply -f $IngressPath
+    Write-Host "Applying Istio Ingress manifest to namespace '$Namespace'..." -ForegroundColor Green
+    kubectl apply -n $Namespace -f $IngressPath
 }
 
 # Step 10: Restart Deployment 
-Write-Host "Restarting Deployment rollout..." -ForegroundColor Cyan
-kubectl rollout restart deployment/loganalytics-app
+Write-Host "Restarting Deployment rollout in namespace '$Namespace'..." -ForegroundColor Cyan
+kubectl rollout restart deployment/loganalytics-app -n $Namespace
 
 # Step 11: Verify Rollout Status
 Write-Host "Waiting for deployment rollout to complete..." -ForegroundColor Cyan
-kubectl rollout status deployment/loganalytics-app --timeout=60s
+kubectl rollout status deployment/loganalytics-app -n $Namespace --timeout=120s
 
 Write-Host ""
 Write-Host "=================================================================" -ForegroundColor Green
 Write-Host " SUCCESS: Production Application Deployed to AKS Cluster! " -ForegroundColor Green
 Write-Host "=================================================================" -ForegroundColor Green
-Write-Host "Run 'kubectl get pods -l app=loganalytics-app' to check pod status."
+Write-Host "Run 'kubectl get pods -n $Namespace -l app=loganalytics-app' to check pod status."
 Write-Host "Run 'kubectl get svc istio-ingressgateway -n istio-system' to check external IP."

@@ -18,6 +18,7 @@ process.on("unhandledRejection", (reason) => {
 
 process.on("uncaughtException", (error) => {
   console.error("❌ Uncaught Exception thrown:", error);
+  process.exit(1);
 });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -53,9 +54,6 @@ app.use(
         !origin ||
         config.corsOrigins.includes("*") ||
         config.corsOrigins.includes(origin) ||
-        origin.startsWith("http://localhost:") ||
-        origin.startsWith("http://127.0.0.1:") ||
-        origin.startsWith("http://192.168.") ||
         config.NODE_ENV !== "production"
       ) {
         callback(null, true);
@@ -119,17 +117,29 @@ app.get("/runtime-config.js", (_request, response) => {
 app.use("/api", apiLimiter, router);
 
 if (config.NODE_ENV === "production" || fs.existsSync(path.join(clientDist, "index.html"))) {
+  const indexPath = path.join(clientDist, "index.html");
+  let cachedIndexHtml: string | null =
+    config.NODE_ENV === "production" && fs.existsSync(indexPath)
+      ? fs.readFileSync(indexPath, "utf-8")
+      : null;
+
   app.use(express.static(clientDist, { index: false }));
   app.get("*", (_request, response) => {
-    const indexPath = path.join(clientDist, "index.html");
-    if (!fs.existsSync(indexPath)) {
-      response.status(404).send("Application index.html not found.");
-      return;
+    let htmlTemplate = cachedIndexHtml;
+    if (!htmlTemplate) {
+      if (!fs.existsSync(indexPath)) {
+        response.status(404).send("Application index.html not found.");
+        return;
+      }
+      htmlTemplate = fs.readFileSync(indexPath, "utf-8");
+      if (config.NODE_ENV === "production") {
+        cachedIndexHtml = htmlTemplate;
+      }
     }
-    let html = fs.readFileSync(indexPath, "utf-8");
     const runtimeConfig = getRuntimeConfig();
-    const scriptTag = `<script src="/runtime-config.js"></script>\n<script>window.__RUNTIME_CONFIG__ = ${JSON.stringify(runtimeConfig)};</script>`;
-    html = html.replace("</head>", `${scriptTag}\n</head>`);
+    const serializedConfig = JSON.stringify(runtimeConfig).replace(/</g, "\\u003c");
+    const scriptTag = `<script src="/runtime-config.js"></script>\n<script>window.__RUNTIME_CONFIG__ = ${serializedConfig};</script>`;
+    const html = htmlTemplate.replace("</head>", `${scriptTag}\n</head>`);
     response.setHeader("Content-Type", "text/html");
     response.send(html);
   });

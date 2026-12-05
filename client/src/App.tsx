@@ -124,8 +124,22 @@ export function App() {
     updateTab(activeTabIdRef.current, updater);
   }
 
+  const nextTabSeqRef = useRef(2);
+  const cacheNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cacheNoticeTimerRef.current) {
+        clearTimeout(cacheNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
   function createNewTab() {
-    const newId = `tab-${Date.now()}`;
+    const newId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `tab-${crypto.randomUUID()}`
+        : `tab-${Date.now()}-${nextTabSeqRef.current++}`;
     const newNum = tabs.length + 1;
     const initialWs = activeTab ? activeTab.workspaceId : "";
     const initialSub = activeTab ? (activeTab.selectedSubscription || "ALL") : "ALL";
@@ -330,6 +344,16 @@ export function App() {
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
 
+  function scheduleCacheNoticeClear() {
+    if (cacheNoticeTimerRef.current) {
+      clearTimeout(cacheNoticeTimerRef.current);
+    }
+    cacheNoticeTimerRef.current = setTimeout(() => {
+      setCacheNotice(null);
+      cacheNoticeTimerRef.current = null;
+    }, 3500);
+  }
+
   async function handleClearCache() {
     setIsClearingCache(true);
     try {
@@ -344,11 +368,11 @@ export function App() {
       const res = await clearCacheApi(token);
       setDynamicFilterValues({});
       setCacheNotice(res.message || "User cache cleared (500s auto-expiry active)");
-      setTimeout(() => setCacheNotice(null), 3500);
+      scheduleCacheNoticeClear();
     } catch {
       setDynamicFilterValues({});
       setCacheNotice("Cache cleared successfully");
-      setTimeout(() => setCacheNotice(null), 3500);
+      scheduleCacheNoticeClear();
     } finally {
       setIsClearingCache(false);
     }
@@ -1880,7 +1904,14 @@ export function App() {
         {!result && !loading ? (
           <div className="empty-results">Run a query to see Log Analytics tables here.</div>
         ) : null}
-        {loading ? <div className="empty-results">Query is running...</div> : null}
+        {loading ? (
+          <div className="empty-results loading-results" role="status" aria-live="polite">
+            <div className="loading-square-badge" aria-hidden="true">
+              <div className="loading-round-ring" />
+            </div>
+            <span>Query is running...</span>
+          </div>
+        ) : null}
         {result?.tables.map((table) => (
           <ResultTable
             key={`${activeTabId}-${workspaceId}-${table.name}`}

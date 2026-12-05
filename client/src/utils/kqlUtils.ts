@@ -241,6 +241,61 @@ export function healCorruptedWafBlocksQuery(query: string): string {
   return query;
 }
 
+function findFirstLetEndIndex(preamble: string[]): number {
+  let inLet = false;
+  for (let i = 0; i < preamble.length; i++) {
+    const trimmed = (preamble[i] ?? "").trim();
+    if (!inLet && /^let\s+\w+\s*=/i.test(trimmed)) {
+      inLet = true;
+    }
+    if (inLet && trimmed.endsWith(";")) {
+      return i;
+    }
+  }
+  return preamble.length - 1;
+}
+
+function canFilterInFirstLetBlock(firstLetLines: string[], field: string): boolean {
+  if (!field) return false;
+  const projIdx = firstLetLines.findIndex((l) => /^\s*\|\s*project\b/i.test(l));
+  if (projIdx === -1) return true;
+  const projParts: string[] = [];
+  for (let i = projIdx; i < firstLetLines.length; i++) {
+    const line = firstLetLines[i];
+    if (i > projIdx && /^\s*\|/.test(line)) break;
+    projParts.push(line);
+    if (line.trim().endsWith(";")) break;
+  }
+  const projClause = projParts.join(" ").replace(/^\s*\|\s*project\s+/i, "").replace(/;\s*$/, "");
+  const cols = projClause.split(",").map((c) => c.trim()).filter(Boolean);
+  const fieldLower = field.toLowerCase();
+  return cols.some((col) => !col.includes("=") && col.toLowerCase() === fieldLower);
+}
+
+function insertIntoFirstLetAfterResourceOrCategory(
+  preamble: string[],
+  clause: string,
+  field: string
+): string[] | null {
+  if (preamble.length === 0) return null;
+  const firstLetEndIdx = findFirstLetEndIndex(preamble);
+  const firstLetLines = preamble.slice(0, firstLetEndIdx + 1);
+  if (!canFilterInFirstLetBlock(firstLetLines, field)) return null;
+
+  const isResourceField = field.toLowerCase() === "resource";
+  const resIdx = !isResourceField
+    ? firstLetLines.findIndex((l) => /^\s*\|\s*where\s+Resource\b/i.test(l))
+    : -1;
+  const catIdx = firstLetLines.findIndex((l) => /^\s*\|\s*where\s+Category\b/i.test(l));
+  const anchorIdx = resIdx !== -1 ? resIdx : catIdx;
+  if (anchorIdx === -1) return null;
+
+  const indent = preamble[anchorIdx].match(/^(\s*)/)?.[1] ?? "";
+  const updated = [...preamble];
+  updated.splice(anchorIdx + 1, 0, `${indent}${clause}`);
+  return updated;
+}
+
 export function updateQueryConditionOption(
   query: string,
   opt: PresetOption,
@@ -283,7 +338,8 @@ export function updateQueryConditionOption(
 
   const preambleMatchIdx = preamble.findIndex((l) => isMatch(l));
   if (preambleMatchIdx !== -1) {
-    preamble[preambleMatchIdx] = currentClause;
+    const indent = preamble[preambleMatchIdx].match(/^(\s*)/)?.[1] ?? "";
+    preamble[preambleMatchIdx] = `${indent}${currentClause}`;
     return [...preamble, ...mainLines].join("\n");
   }
 
@@ -291,6 +347,11 @@ export function updateQueryConditionOption(
   if (matchIdx !== -1) {
     mainLines[matchIdx] = currentClause;
     return [...preamble, ...mainLines].join("\n");
+  }
+
+  const updatedPreamble = insertIntoFirstLetAfterResourceOrCategory(preamble, currentClause, field);
+  if (updatedPreamble) {
+    return [...updatedPreamble, ...mainLines].join("\n");
   }
 
   let insertIdx = -1;
@@ -359,33 +420,28 @@ export function updateQueryDynamicFilter(
   const preamble = lastLetIdx >= 0 ? lines.slice(0, lastLetIdx + 1) : [];
   const mainLines = lastLetIdx >= 0 ? lines.slice(lastLetIdx + 1) : [...lines];
 
-  if (field === "action_s" && preamble.some((l) => l.includes("let wafBlocks"))) {
-    const wafMatchIdx = preamble.findIndex((l) => isMatch(l));
-    if (wafMatchIdx !== -1) {
-      if (nextClause) {
-        preamble[wafMatchIdx] = `    ${nextClause}`;
-      } else {
-        preamble.splice(wafMatchIdx, 1);
-      }
-      return [...preamble, ...mainLines].join("\n");
-    } else if (nextClause) {
-      const catIdx = preamble.findIndex((l) => /\|\s*where\s+Category\b/i.test(l));
-      if (catIdx !== -1) {
-        preamble.splice(catIdx + 1, 0, `    ${nextClause}`);
-        return [...preamble, ...mainLines].join("\n");
-      }
-    }
+  if (!nextClause) {
+    const filteredPreamble = preamble.filter((l) => !isMatch(l));
+    const filteredMain = mainLines.filter((l) => !isMatch(l));
+    return [...filteredPreamble, ...filteredMain].join("\n");
   }
 
-  if (!nextClause) {
-    const filteredMain = mainLines.filter((l) => !isMatch(l));
-    return [...preamble, ...filteredMain].join("\n");
+  const preambleMatchIdx = preamble.findIndex((l) => isMatch(l));
+  if (preambleMatchIdx !== -1) {
+    const indent = preamble[preambleMatchIdx].match(/^(\s*)/)?.[1] ?? "";
+    preamble[preambleMatchIdx] = `${indent}${nextClause}`;
+    return [...preamble, ...mainLines].join("\n");
   }
 
   const matchIdx = mainLines.findIndex((l) => isMatch(l));
   if (matchIdx !== -1) {
     mainLines[matchIdx] = nextClause;
     return [...preamble, ...mainLines].join("\n");
+  }
+
+  const updatedPreamble = insertIntoFirstLetAfterResourceOrCategory(preamble, nextClause, field);
+  if (updatedPreamble) {
+    return [...updatedPreamble, ...mainLines].join("\n");
   }
 
   let terminalIdx = -1;
@@ -533,10 +589,32 @@ export function updateQueryTimespan(newQuery: string, tsValue: string, start: st
   const mainLines = lastLetIdx >= 0 ? lines.slice(lastLetIdx + 1) : [...lines];
 
   const regex = /\|\s*where\s+TimeGenerated\s+(>|between)[^\n]+/i;
+
+  // If `let` blocks already have a TimeGenerated filter, update all of them in place
+  if (preamble.length > 0 && preamble.some((l) => regex.test(l))) {
+    const updatedPreamble = preamble.map((l) =>
+      regex.test(l) ? l.replace(regex, kqlClause) : l
+    );
+    return [...updatedPreamble, ...mainLines].join("\n");
+  }
+
   const matchIdx = mainLines.findIndex((l) => regex.test(l));
   if (matchIdx !== -1) {
     mainLines[matchIdx] = mainLines[matchIdx].replace(regex, kqlClause);
     return [...preamble, ...mainLines].join("\n");
+  }
+
+  // For `let` preamble queries (e.g. AFD Anomaly Allowed), insert TimeGenerated right after `| where Category ...`
+  if (preamble.length > 0 && preamble.some((l) => /^\s*\|\s*where\s+Category\b/i.test(l))) {
+    const updatedPreamble: string[] = [];
+    for (const l of preamble) {
+      updatedPreamble.push(l);
+      if (/^\s*\|\s*where\s+Category\b/i.test(l)) {
+        const indent = l.match(/^(\s*)/)?.[1] ?? "";
+        updatedPreamble.push(`${indent}${kqlClause}`);
+      }
+    }
+    return [...updatedPreamble, ...mainLines].join("\n");
   }
 
   let terminalIdx = -1;
@@ -558,4 +636,87 @@ export function updateQueryTimespan(newQuery: string, tsValue: string, start: st
 
   mainLines.push(kqlClause);
   return [...preamble, ...mainLines].join("\n");
+}
+
+/**
+ * Generates a concise 3-4 line human-readable comment brief explaining what the current
+ * preset/query is filtering on and what the result output will show.
+ */
+export function buildQueryBriefLines(query: string, activePreset?: PresetQuery | null): string[] {
+  const raw = (query || "").trim();
+  const activeLines = raw
+    .split("\n")
+    .map((line) => {
+      const idx = line.indexOf("//");
+      return (idx >= 0 ? line.slice(0, idx) : line).trim();
+    })
+    .filter(Boolean);
+
+  const lines: string[] = [];
+
+  // 1. Source / Preset description
+  if (activePreset && activePreset.id !== "custom") {
+    lines.push(`// What it shows: ${activePreset.name} — ${activePreset.description}`);
+  } else {
+    const firstNonLet = activeLines.find((l) => !/^let\s+/i.test(l) && !l.startsWith("|") && !l.startsWith("set "));
+    const tableName = firstNonLet ? firstNonLet.split(/\s+/)[0] : "Log Analytics";
+    lines.push(`// What it shows: Custom query results from ${tableName}`);
+  }
+
+  // 2. Dynamic summary of active `| where` filters
+  const whereClauses: string[] = [];
+  for (const l of activeLines) {
+    const m = l.match(/^\|\s*where\s+(.+?);?$/i);
+    if (m && m[1]) {
+      let expr = m[1].trim();
+      const agoMatch = expr.match(/^(?:TimeGenerated|timestamp)\s*>=?\s*ago\(([^)]+)\)$/i);
+      if (agoMatch) {
+        expr = `Time: last ${agoMatch[1]}`;
+      }
+      whereClauses.push(expr);
+    }
+  }
+  if (whereClauses.length > 0) {
+    const shown = whereClauses.slice(0, 4).join("  |  ");
+    const extra = whereClauses.length > 4 ? `  (+${whereClauses.length - 4} more)` : "";
+    lines.push(`// Applied filters: ${shown}${extra}`);
+  } else {
+    lines.push("// Applied filters: None (all records in selected timespan)");
+  }
+
+  // 3. Join / Parsing context (optional 3rd line when applicable)
+  const fullActive = activeLines.join("\n");
+  if (/\|\s*join\b/i.test(fullActive)) {
+    lines.push("// Correlation: Joins multiple log streams together to enrich each row.");
+  } else if (/\|\s*union\b/i.test(fullActive)) {
+    lines.push("// Correlation: Combines rows across multiple log sources.");
+  } else if (/\|\s*extend\b/i.test(fullActive)) {
+    lines.push("// Parsing: Extracts and computes additional fields from raw log entries.");
+  }
+
+  // 4. Expected output shape (summary vs projected columns vs full rows)
+  const lastLetIdx = findLastLetIndex(activeLines);
+  const mainBody = (lastLetIdx >= 0 ? activeLines.slice(lastLetIdx + 1) : activeLines).join("\n");
+  const hasOrder = /\|\s*(order|sort)\s+by\b/i.test(mainBody);
+  const summarizeMatch = mainBody.match(/\|\s*summarize\s+([^|\n]+)/i);
+
+  if (summarizeMatch && summarizeMatch[1]) {
+    lines.push(`// Result output: Aggregated summary (${summarizeMatch[1].trim()})${hasOrder ? ", ordered" : ""}.`);
+  } else {
+    const projMatches = [...mainBody.matchAll(/\|\s*project\s+([^|]+)/gi)];
+    if (projMatches.length > 0) {
+      const lastProj = (projMatches[projMatches.length - 1]?.[1] ?? "").trim();
+      const colNames = lastProj
+        .split(",")
+        .map((c) => c.trim().split("=")[0].trim())
+        .filter(Boolean);
+      const preview = colNames.slice(0, 6).join(", ");
+      const more = colNames.length > 6 ? `, +${colNames.length - 6} more` : "";
+      lines.push(`// Result output: ${colNames.length} columns (${preview}${more})${hasOrder ? ", sorted" : ""}.`);
+    } else {
+      lines.push(`// Result output: Matching log rows with all returned columns${hasOrder ? ", sorted" : ""}.`);
+    }
+  }
+
+  return lines;
 }
